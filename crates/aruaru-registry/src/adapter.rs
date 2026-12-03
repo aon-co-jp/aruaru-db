@@ -324,7 +324,7 @@ impl SourceAdapter for MongoAdapter {
 
     async fn test(&self, uri: &str) -> ConnTest {
         match mongodb::Client::with_uri_str(uri).await {
-            Ok(client) => match client.list_database_names(None, None).await {
+            Ok(client) => match client.list_database_names().await {
                 Ok(dbs) => ConnTest {
                     ok: true,
                     message: format!("接続成功 ({} データベース)", dbs.len()),
@@ -341,11 +341,11 @@ impl SourceAdapter for MongoAdapter {
         let db = client
             .default_database()
             .ok_or_else(|| anyhow::anyhow!("URI にデータベース名がありません"))?;
-        let names = db.list_collection_names(None).await?;
+        let names = db.list_collection_names().await?;
         let mut out = Vec::new();
         for name in names {
             let coll = db.collection::<mongodb::bson::Document>(&name);
-            let count = coll.estimated_document_count(None).await.unwrap_or(0);
+            let count = coll.estimated_document_count().await.unwrap_or(0);
             out.push(TableInfo {
                 schema: db.name().to_string(),
                 name,
@@ -374,7 +374,7 @@ impl SourceAdapter for MongoAdapter {
         let find_opts = mongodb::options::FindOptions::builder()
             .limit(limit as i64)
             .build();
-        let mut cursor = coll.find(None, find_opts).await?;
+        let mut cursor = coll.find(mongodb::bson::doc! {}).with_options(find_opts).await?;
 
         // 最上位キーの和集合を列にする
         let mut columns: Vec<String> = Vec::new();

@@ -60,7 +60,7 @@ reqwest       = { version = "0.12", default-features = false, features = ["json"
 regex         = "1"
 tokio-postgres = "0.7"
 mysql_async   = { version = "0.34", default-features = false, features = ["default-rustls"] }
-mongodb       = "2.8"
+mongodb       = "3.2.5"
 scylla        = "0.13"
 scraper       = "0.20"
 
