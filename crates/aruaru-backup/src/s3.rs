@@ -297,9 +297,15 @@ fn extract_xml_keys(xml: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    // Tests below set and remove process-wide env vars; serialize them.
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn test_client() -> S3Client {
-        // Safe to set for the duration of these process-local tests: no
-        // other test in this crate reads these two specific env vars.
+        let _env = env_lock();
         std::env::set_var("AWS_ACCESS_KEY_ID", "test-access-key");
         std::env::set_var("AWS_SECRET_ACCESS_KEY", "test-secret-key");
         S3Client::new("my-backups", "aruaru-db", "us-east-1", Some("http://localhost:9000")).unwrap()
@@ -307,6 +313,7 @@ mod tests {
 
     #[test]
     fn new_requires_credentials_from_env() {
+        let _env = env_lock();
         std::env::remove_var("AWS_ACCESS_KEY_ID");
         std::env::remove_var("AWS_SECRET_ACCESS_KEY");
         let result = S3Client::new("my-backups", "aruaru-db", "us-east-1", None);
@@ -341,6 +348,7 @@ mod tests {
 
     #[test]
     fn full_key_with_no_prefix_is_passthrough() {
+        let _env = env_lock();
         std::env::set_var("AWS_ACCESS_KEY_ID", "k");
         std::env::set_var("AWS_SECRET_ACCESS_KEY", "s");
         let client = S3Client::new("my-backups", "", "us-east-1", None).unwrap();
