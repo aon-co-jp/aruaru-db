@@ -25,11 +25,11 @@ rust-version = "1.82"
 # ── Storage ─────────────────────────────────────────
 fjall         = "2"
 redb          = "2"
-arrow         = { version = "55", features = ["prettyprint"] }
-parquet       = { version = "55", features = ["async"] }
+arrow         = { version = "60", features = ["prettyprint"] }
+parquet       = { version = "60", features = ["async"] }
 
 # ── Query Engine ─────────────────────────────────────
-datafusion    = "47"
+datafusion    = "56"
 sqlparser     = { version = "0.52", features = ["visitor"] }
 
 # ── Distribution ─────────────────────────────────────
@@ -59,7 +59,7 @@ futures       = "0.3"
 reqwest       = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 regex         = "1"
 tokio-postgres = "0.7"
-mysql_async   = { version = "0.34", default-features = false, features = ["default-rustls"] }
+mysql_async   = { version = "0.37", default-features = false, features = ["default-rustls"] }
 mongodb       = "3.2.5"
 scylla        = "0.13"
 scraper       = "0.20"
