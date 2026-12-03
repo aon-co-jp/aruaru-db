@@ -9,7 +9,7 @@ license.workspace = true
 aruaru-wire     = { path = "../aruaru-wire" }
 aruaru-registry = { path = "../aruaru-registry" }
 arrow.workspace    = true
-arrow-cast         = "55"
+arrow-cast         = "60"
 parquet.workspace  = true
 tokio.workspace    = true
 tokio-postgres.workspace = true
