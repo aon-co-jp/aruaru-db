@@ -1,12 +1,18 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { VitePWA } from "vite-plugin-pwa";
+import { fileURLToPath } from "node:url";
 
 // Tauri を廃止し、インストール型 PWA として配布する。
 // - Service Worker でオフライン起動 (アプリシェルをキャッシュ)
 // - manifest により Windows/Chrome/Edge から「インストール」可能
 // - Web コア (@aruaru/admin-core) は web 版と完全共有
 export default defineConfig({
+  resolve: {
+    alias: {
+      "@tauri-apps/plugin-dialog": fileURLToPath(new URL("./src/tauri-dialog-stub.ts", import.meta.url)),
+    },
+  },
   plugins: [
     react(),
     VitePWA({
