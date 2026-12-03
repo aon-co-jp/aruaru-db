@@ -44,5 +44,5 @@ reqwest = { workspace = true }
 # `ring` builds with just a C compiler (already required elsewhere in this
 # workspace for other native deps), avoiding an extra hard toolchain
 # requirement for a single backup-destination feature.
-russh      = { version = "0.62", default-features = false, features = ["rsa", "ring", "flate2"] }
+russh      = { version = "0.65", default-features = false, features = ["rsa", "ring", "flate2"] }
 russh-sftp = "2"
