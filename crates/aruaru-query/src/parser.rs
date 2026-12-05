@@ -59,17 +59,17 @@ pub enum Statement {
         /// None = SELECT *
         columns: Option<Vec<String>>,
         /// WHERE col = 'value'
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
     },
     Delete {
         table: String,
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
     },
     Update {
         table: String,
         /// SET col = 'value' (単一列)
         set: (String, String),
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
     },
     DropTable {
         table: String,
@@ -100,7 +100,7 @@ pub enum Statement {
         table: String,
         /// None = SELECT *(内側 SELECT の列リストをそのまま流用)
         columns: Option<Vec<String>>,
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
         commit_id: String,
     },
 }
@@ -476,7 +476,7 @@ fn parse_select(sql: &str) -> Result<Statement, String> {
     let (table, filter) = if let Some(where_pos) = after_from.to_uppercase().find(" WHERE ") {
         let table = after_from[..where_pos].trim().to_string();
         let cond = after_from[where_pos + 7..].trim();
-        let filter = parse_where(cond);
+        let filter = Some(parse_where(cond)?);
         (table, filter)
     } else {
         (after_from.trim().to_string(), None)
@@ -489,11 +489,84 @@ fn parse_select(sql: &str) -> Result<Statement, String> {
     })
 }
 
-/// `col = 'value'` をパース
-fn parse_where(cond: &str) -> Option<(String, String)> {
-    let eq = cond.find('=')?;
-    let col = cond[..eq].trim().to_string();
-    let val = cond[eq + 1..]
+/// WHERE の条件。扱えるのは `列 演算子 値` の1つだけ。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Filter {
+    pub column: String,
+    pub op: CompareOp,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CompareOp {
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+}
+
+impl Filter {
+    pub fn eq(column: impl Into<String>, value: impl Into<String>) -> Self {
+        Filter { column: column.into(), op: CompareOp::Eq, value: value.into() }
+    }
+
+    /// 行の値が条件に合うか。`=` と `<>` は文字列の一致、大小は両方が数値なら数値、それ以外は文字列で比べる。
+    pub fn matches(&self, cell: &str) -> bool {
+        use std::cmp::Ordering;
+        let order = || match (cell.trim().parse::<f64>(), self.value.trim().parse::<f64>()) {
+            (Ok(a), Ok(b)) => a.partial_cmp(&b),
+            _ => Some(cell.cmp(self.value.as_str())),
+        };
+        match self.op {
+            CompareOp::Eq => cell == self.value,
+            CompareOp::Ne => cell != self.value,
+            CompareOp::Lt => order() == Some(Ordering::Less),
+            CompareOp::Le => matches!(order(), Some(Ordering::Less | Ordering::Equal)),
+            CompareOp::Gt => order() == Some(Ordering::Greater),
+            CompareOp::Ge => matches!(order(), Some(Ordering::Greater | Ordering::Equal)),
+        }
+    }
+}
+
+/// `列 演算子 値` をパースする。扱えない条件はエラーにする
+/// (条件を無視すると、SELECT・UPDATE・DELETE が全部の行を対象にしてしまう)。
+fn parse_where(cond: &str) -> Result<Filter, String> {
+    let cond = cond.trim().trim_end_matches(';').trim_end();
+    let unsupported = || format!("unsupported WHERE condition (only `column <op> value`): {cond}");
+    let at = cond.find(['=', '<', '>', '!']).ok_or_else(unsupported)?;
+    let column = cond[..at].trim();
+    let rest = &cond[at..];
+    let operators = [
+        ("<=", CompareOp::Le),
+        (">=", CompareOp::Ge),
+        ("<>", CompareOp::Ne),
+        ("!=", CompareOp::Ne),
+        ("=", CompareOp::Eq),
+        ("<", CompareOp::Lt),
+        (">", CompareOp::Gt),
+    ];
+    let (text, op) = operators.into_iter().find(|(t, _)| rest.starts_with(t)).ok_or_else(unsupported)?;
+    let value = rest[text.len()..].trim();
+    let single = if value.len() >= 2 && value.starts_with('\'') && value.ends_with('\'') {
+        !value[1..value.len() - 1].replace("''", "").contains('\'')
+    } else if value.len() >= 2 && value.starts_with('"') && value.ends_with('"') {
+        !value[1..value.len() - 1].contains('"')
+    } else {
+        !value.is_empty() && !value.contains(|c: char| c.is_whitespace() || c == '\'')
+    };
+    if column.is_empty() || column.contains(char::is_whitespace) || !single {
+        return Err(unsupported());
+    }
+    Ok(Filter { column: column.to_string(), op, value: unquote_sql_literal(value) })
+}
+
+/// UPDATE の `col = 'value'` をパースする。
+fn parse_assignment(text: &str) -> Option<(String, String)> {
+    let eq = text.find('=')?;
+    let col = text[..eq].trim().to_string();
+    let val = text[eq + 1..]
         .trim()
         .trim_matches(|c| c == '\'' || c == '"')
         .to_string();
@@ -504,7 +577,7 @@ fn parse_delete(sql: &str) -> Result<Statement, String> {
     // DELETE FROM t [WHERE col = 'v']
     let after = sql[11..].trim(); // "DELETE FROM".len() == 11
     let (table, filter) = if let Some(wp) = after.to_uppercase().find(" WHERE ") {
-        (after[..wp].trim().to_string(), parse_where(after[wp + 7..].trim()))
+        (after[..wp].trim().to_string(), Some(parse_where(&after[wp + 7..])?))
     } else {
         (after.trim().to_string(), None)
     };
@@ -525,11 +598,11 @@ fn parse_update(sql: &str) -> Result<Statement, String> {
     let rest = &after[set_pos + 5..];
 
     let (set_part, filter) = if let Some(wp) = rest.to_uppercase().find(" WHERE ") {
-        (&rest[..wp], parse_where(rest[wp + 7..].trim()))
+        (&rest[..wp], Some(parse_where(&rest[wp + 7..])?))
     } else {
         (rest, None)
     };
-    let set = parse_where(set_part.trim())
+    let set = parse_assignment(set_part.trim())
         .ok_or_else(|| "UPDATE: invalid SET clause".to_string())?;
 
     if table.is_empty() {
@@ -642,7 +715,7 @@ mod tests {
             Statement::Select {
                 table: "users".into(),
                 columns: Some(vec!["name".into()]),
-                filter: Some(("id".into(), "1".into())),
+                filter: Some(Filter::eq("id", "1")),
             }
         );
     }
@@ -672,9 +745,24 @@ mod tests {
             s,
             Statement::Delete {
                 table: "users".into(),
-                filter: Some(("id".into(), "1".into())),
+                filter: Some(Filter::eq("id", "1")),
             }
         );
+    }
+
+    #[test]
+    fn where_operators_and_unsupported_conditions() {
+        match parse("DELETE FROM t WHERE n >= 10").unwrap() {
+            Statement::Delete { filter: Some(f), .. } => {
+                assert_eq!((f.column.as_str(), f.op, f.value.as_str()), ("n", CompareOp::Ge, "10"));
+                assert!(f.matches("10.5") && f.matches("100") && !f.matches("9"));
+            }
+            other => panic!("{other:?}"),
+        }
+        // 扱えない条件を「条件なし」にしない
+        for sql in ["DELETE FROM t WHERE n IS NULL", "DELETE FROM t WHERE a = 1 AND b = 2", "SELECT a FROM t WHERE a > 1 ORDER BY a", "UPDATE t SET a = 1 WHERE a IN (1, 2)"] {
+            assert!(parse(sql).is_err(), "{sql}");
+        }
     }
 
     #[test]
@@ -691,7 +779,7 @@ mod tests {
             Statement::Update {
                 table: "users".into(),
                 set: ("name".into(), "Carol".into()),
-                filter: Some(("id".into(), "2".into())),
+                filter: Some(Filter::eq("id", "2")),
             }
         );
     }

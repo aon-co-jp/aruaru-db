@@ -15,6 +15,7 @@ use aruaru_core::version::prolly::{NodeStore, ProllyTree};
 use aruaru_core::version::VersionController;
 
 use crate::parser::{self, ColumnDef, ConflictAction, ConflictValue, Statement};
+use crate::parser::{CompareOp, Filter};
 
 /// 値の型 (pgwire への変換用)
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1019,7 +1020,7 @@ impl QueryEngine {
     fn delete(
         &self,
         table: String,
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
     ) -> Result<QueryResponse, String> {
         let removed_pks: Vec<Vec<u8>> = {
             let mut tables = self.tables.write();
@@ -1028,7 +1029,7 @@ impl QueryEngine {
                 .ok_or_else(|| format!("table not found: {}", table))?;
 
             let filter_idx = match &filter {
-                Some((col, _)) => Some(
+                Some(Filter { column: col, .. }) => Some(
                     t.columns
                         .iter()
                         .position(|c| c == col)
@@ -1041,7 +1042,7 @@ impl QueryEngine {
             let mut to_remove = Vec::new();
             for (pk, row) in t.rows.iter() {
                 let hit = match (filter_idx, &filter) {
-                    (Some(idx), Some((_, val))) => row.get(idx).map(|s| s.as_str()) == Some(val.as_str()),
+                    (Some(idx), Some(f)) => row.get(idx).is_some_and(|cell| f.matches(cell)),
                     _ => true, // フィルタ無し = 全削除
                 };
                 if hit {
@@ -1068,7 +1069,7 @@ impl QueryEngine {
         &self,
         table: String,
         set: (String, String),
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
     ) -> Result<QueryResponse, String> {
         let updated: Vec<(Vec<u8>, Vec<String>)> = {
             let mut tables = self.tables.write();
@@ -1082,7 +1083,7 @@ impl QueryEngine {
                 .position(|c| c == &set.0)
                 .ok_or_else(|| format!("unknown column: {}", set.0))?;
             let filter_idx = match &filter {
-                Some((col, _)) => Some(
+                Some(Filter { column: col, .. }) => Some(
                     t.columns
                         .iter()
                         .position(|c| c == col)
@@ -1096,7 +1097,7 @@ impl QueryEngine {
             let mut changed = Vec::new();
             for (pk, row) in t.rows.iter_mut() {
                 let hit = match (filter_idx, &filter) {
-                    (Some(idx), Some((_, val))) => row.get(idx).map(|s| s.as_str()) == Some(val.as_str()),
+                    (Some(idx), Some(f)) => row.get(idx).is_some_and(|cell| f.matches(cell)),
                     _ => true,
                 };
                 if hit {
@@ -1144,7 +1145,7 @@ impl QueryEngine {
         &self,
         table: String,
         columns: Option<Vec<String>>,
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
     ) -> Result<QueryResponse, String> {
         let tables = self.tables.read();
         let t = tables
@@ -1169,7 +1170,7 @@ impl QueryEngine {
 
         // フィルタ列のインデックス
         let filter_idx = match &filter {
-            Some((col, _)) => Some(
+            Some(Filter { column: col, .. }) => Some(
                 t.columns
                     .iter()
                     .position(|tc| tc == col)
@@ -1181,8 +1182,8 @@ impl QueryEngine {
         let mut rows = Vec::new();
         for row in t.rows.values() {
             // フィルタ適用
-            if let (Some(idx), Some((_, val))) = (filter_idx, &filter) {
-                if row.get(idx).map(|s| s.as_str()) != Some(val.as_str()) {
+            if let (Some(idx), Some(f)) = (filter_idx, &filter) {
+                if !row.get(idx).is_some_and(|cell| f.matches(cell)) {
                     continue;
                 }
             }
@@ -1221,7 +1222,7 @@ impl QueryEngine {
         &self,
         table: String,
         projection: Option<Vec<String>>,
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
         commit_id: String,
     ) -> Result<QueryResponse, String> {
         let commit = self
@@ -1269,7 +1270,10 @@ impl QueryEngine {
                 Ok((out_cols, out_rows))
             };
 
-        let Some((_, pk_value)) = filter else {
+        if filter.as_ref().is_some_and(|f| f.op != CompareOp::Eq) {
+            return Err("AS OF COMMIT supports only `=` in WHERE".to_string());
+        }
+        let Some(Filter { value: pk_value, .. }) = filter else {
             // WHERE無し: table\0 プレフィックスでフルスキャンする。
             let mut prefix = table.as_bytes().to_vec();
             prefix.push(0);
@@ -1338,7 +1342,7 @@ impl QueryEngine {
     pub fn select_follower_read(
         &self,
         table: String,
-        filter: Option<(String, String)>,
+        filter: Option<Filter>,
         timestamp_nanos: i64,
     ) -> Result<QueryResponse, String> {
         let commit = self
@@ -1928,7 +1932,7 @@ mod tests {
         let resp1 = eng
             .select_follower_read(
                 "items".to_string(),
-                Some(("id".to_string(), "sword".to_string())),
+                Some(Filter::eq("id", "sword")),
                 commit_1_ts,
             )
             .unwrap();
@@ -1942,7 +1946,7 @@ mod tests {
         let resp2 = eng
             .select_follower_read(
                 "items".to_string(),
-                Some(("id".to_string(), "sword".to_string())),
+                Some(Filter::eq("id", "sword")),
                 commit_2_ts,
             )
             .unwrap();
