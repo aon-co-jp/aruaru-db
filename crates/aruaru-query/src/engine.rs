@@ -887,6 +887,7 @@ impl QueryEngine {
                 .get_mut(&table)
                 .ok_or_else(|| format!("table not found: {}", table))?;
 
+            let columns = named_columns(columns, &t.columns, values.len())?;
             // 列順を揃える: テーブル定義の列順に values を並べ替え
             let mut row = vec![String::new(); t.columns.len()];
             for (col, val) in columns.iter().zip(values.iter()) {
@@ -931,6 +932,7 @@ impl QueryEngine {
                 .get_mut(&table)
                 .ok_or_else(|| format!("table not found: {}", table))?;
 
+            let columns = named_columns(columns, &t.columns, values.len())?;
             // 列順を揃える: テーブル定義の列順に values を並べ替え
             let mut new_row = vec![String::new(); t.columns.len()];
             for (col, val) in columns.iter().zip(values.iter()) {
@@ -1618,9 +1620,29 @@ fn namespace_statement_for_tenant(stmt: Statement, tenant_id: &str) -> Statement
 }
 
 // ─────────────────────────────────────────────────────────────
+/// INSERT の列の並び。省かれていれば表の定義順(値の数が列の数と同じときだけ)。
+fn named_columns(columns: Vec<String>, defined: &[String], values: usize) -> Result<Vec<String>, String> {
+    if !columns.is_empty() {
+        return Ok(columns);
+    }
+    if values != defined.len() {
+        return Err(format!("INSERT: {} columns but {} values", defined.len(), values));
+    }
+    Ok(defined.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn insert_without_column_list_uses_table_order() {
+        let eng = QueryEngine::new();
+        eng.execute("CREATE TABLE t (id INT, v TEXT)").unwrap();
+        eng.execute("INSERT INTO t VALUES (1, 'a')").unwrap();
+        assert!(eng.execute("INSERT INTO t VALUES (2)").is_err());
+        assert_eq!(eng.get_row("t", b"1"), Some(vec!["1".to_string(), "a".to_string()]));
+    }
 
     #[test]
     fn test_create_insert_select() {

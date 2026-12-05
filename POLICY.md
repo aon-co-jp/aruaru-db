@@ -10,3 +10,19 @@
 ## 完成まで作り切る方針 / Finish everything policy (2026-11-27)
 **日本語**: 全リポジトリで、**未確認は自動で確認し、未実施は実施し、未了は完成させる**(確認を求めず進める)。使用頻度が低いと判断される機能や、**1から作り直す大規模開発になる内容でも、やめずに最後まで開発・TEST・DEBUGする**(別の方式で済ませない、後回しにしない)。進め方: 調査(英語・日本語の検索とGitHub) → 設計 → 実装 → 実機/実データで確認 → 失敗は原因を直して再試験 → README・CLAUDE・PORTING・POLICY を日英で更新 → push。「できた」と書くのは実測した範囲だけ、確認できなかった所は「未確認」と正直に書く。例外(確認を取る): 元に戻せない削除、秘密の公開、所有者の認証・決済・実機操作が要るもの、利用者のシステム設定の変更。
 **English**: In every repository, **verify what is unverified, do what is not yet done, and finish what is unfinished** automatically, without asking. Even features that look rarely used, or work that means **a large rewrite from scratch, are developed, tested and debugged to the end** (no substituting another approach, no postponing). Method: research (English and Japanese search plus GitHub) -> design -> implement -> verify on real devices or data -> fix causes and retest on failure -> update README, CLAUDE, PORTING and POLICY in Japanese and English -> push. Write "done" only for what was measured, and say "unverified" honestly for the rest. Exceptions that still need confirmation: irreversible deletions, publishing secrets, anything needing the owner's authentication, payment or real-device actions, and changes to the user's system settings.
+
+## 2026-12-05 INSERT の列省略と DECIMAL(10,2) の修正 / INSERT without a column list, and DECIMAL(10,2)
+
+**日本語**
+- `INSERT INTO t VALUES (..)`(列の並びを省いた形)に対応しました。値の数が列の数と違う場合はエラーです。
+- `CREATE TABLE` で `DECIMAL(10,2)` のような型の中の `,` を列の区切りと数える不具合を直しました。
+- 確認: `cargo test -p aruaru-query` 64件成功。手元の WSL で起動し、pl2pl の COBOL SQL 見本9本を実行して、一致は修正前2本から4本になりました。
+- 残っている違い(未修正): `sql1` は SQLite より行が1つ多く、`sqltime` の `<` の条件は別の行を返します(条件が正しく効いていない疑い。誤った結果がエラーなしで返ります)。`NULL` は文字列 "NULL" になります(`sql3`・`sql4`)。`SUM( 列 )` は未対応です(`sqltypes`)。
+- 本番の aruaru-db は入れ替えていません。
+
+**English**
+- `INSERT INTO t VALUES (..)` without a column list is now supported; a value count that differs from the column count is an error.
+- Fixed `CREATE TABLE` treating the `,` inside types such as `DECIMAL(10,2)` as a column separator.
+- Verified: 64 tests of `cargo test -p aruaru-query` pass. Running locally on WSL, matches among the nine COBOL SQL samples from pl2pl rose from 2 to 4.
+- Remaining differences (not fixed): `sql1` returns one more row than SQLite and the `<` condition in `sqltime` returns a different row (the condition seems not to be applied correctly; wrong results come back without an error). `NULL` becomes the string "NULL" (`sql3`, `sql4`). `SUM( column )` is unsupported (`sqltypes`).
+- The production aruaru-db was not swapped.
