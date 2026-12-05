@@ -279,26 +279,82 @@ fn format_param_literal(raw: &Option<bytes::Bytes>, pg_type: &Type) -> String {
     }
 }
 
+/// バイナリ形式の引数を、検査・整形の前に文字へ直す。直せない型はエラーにする
+/// (生のバイト列を文字とみなすと、整数の 1 が制御文字になって黙って壊れる)。
+fn binary_as_text(raw: &[u8], pg_type: &Type) -> Result<String, String> {
+    let wrong = || format!("invalid binary parameter for type {}", pg_type.name());
+    Ok(match *pg_type {
+        Type::INT2 => i16::from_be_bytes(raw.try_into().map_err(|_| wrong())?).to_string(),
+        Type::INT4 => i32::from_be_bytes(raw.try_into().map_err(|_| wrong())?).to_string(),
+        Type::INT8 => i64::from_be_bytes(raw.try_into().map_err(|_| wrong())?).to_string(),
+        Type::FLOAT4 => f32::from_be_bytes(raw.try_into().map_err(|_| wrong())?).to_string(),
+        Type::FLOAT8 => f64::from_be_bytes(raw.try_into().map_err(|_| wrong())?).to_string(),
+        Type::BOOL => match raw {
+            [0] => "false".to_string(),
+            [1] => "true".to_string(),
+            _ => return Err(wrong()),
+        },
+        // 文字の型と型の指定なしは、バイナリ形式でも中身は UTF-8 の文字列
+        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::JSON | Type::UNKNOWN => {
+            let text = std::str::from_utf8(raw).map_err(|_| wrong())?;
+            if text.contains('\0') {
+                return Err(wrong());
+            }
+            text.to_string()
+        }
+        _ => return Err(format!("binary parameters of type {} are not supported; send them as text", pg_type.name())),
+    })
+}
+
+/// `$N` を `literals[N-1]` に置き換える。1回だけ前から読むので、入れた値の中の `$N` は
+/// 置き換えない(置き換えると引用符の外へ出られる)。SQL の文字列と引用名の中の `$N` も残す。
+fn fill_placeholders(sql: &str, literals: &[String]) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut chars = sql.char_indices().peekable();
+    let mut quote: Option<char> = None;
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '\'' || c == '"' => quote = Some(c),
+            None if c == '$' => {
+                let digits: String = sql[at + 1..].chars().take_while(char::is_ascii_digit).collect();
+                if let Some(literal) = digits.parse::<usize>().ok().and_then(|n| n.checked_sub(1)).and_then(|n| literals.get(n)) {
+                    out.push_str(literal);
+                    for _ in 0..digits.len() {
+                        chars.next();
+                    }
+                    continue;
+                }
+            }
+            None => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Portal のパラメータを取り出し、$N を SQL に展開する。
 /// 【SQLインジェクション対策】型ごとの安全なリテラル化を行う (暫定強化。
 /// 真のプリペアドバインディングは follow-up 対応)。
 fn substitute_params(sql: &str, portal: &Portal<String>) -> PgWireResult<String> {
-    let n = max_placeholder(sql);
-    let mut out = sql.to_string();
-    // $10 が $1 にマッチしないよう、大きい番号から置換
-    for idx in (1..=n).rev() {
-        let zero_idx = idx - 1;
+    let mut literals = Vec::new();
+    for zero_idx in 0..max_placeholder(sql).min(u16::MAX as usize) {
         let pg_type = portal
             .statement
             .parameter_types
             .get(zero_idx)
             .cloned()
             .unwrap_or(Type::UNKNOWN);
-        let raw = portal.parameters.get(zero_idx).cloned().flatten();
-        let literal = format_param_literal(&raw, &pg_type);
-        out = out.replace(&format!("${idx}"), &literal);
+        let mut raw = portal.parameters.get(zero_idx).cloned().flatten();
+        if let Some(bytes) = &raw {
+            if portal.parameter_format.format_for(zero_idx) == FieldFormat::Binary {
+                raw = Some(binary_as_text(bytes, &pg_type).map_err(user_error)?.into());
+            }
+        }
+        literals.push(format_param_literal(&raw, &pg_type));
     }
-    Ok(out)
+    Ok(fill_placeholders(sql, &literals))
 }
 
 #[async_trait]
@@ -664,6 +720,27 @@ mod injection_tests {
             format_param_literal(&Some(bytes::Bytes::from("f")), &Type::BOOL),
             "FALSE"
         );
+    }
+
+    #[test]
+    fn binary_parameters_are_decoded_or_refused() {
+        assert_eq!(binary_as_text(&1i32.to_be_bytes(), &Type::INT4).unwrap(), "1");
+        assert_eq!(binary_as_text(&(-5i64).to_be_bytes(), &Type::INT8).unwrap(), "-5");
+        assert_eq!(binary_as_text(&2i16.to_be_bytes(), &Type::INT2).unwrap(), "2");
+        assert_eq!(binary_as_text(&1.5f64.to_be_bytes(), &Type::FLOAT8).unwrap(), "1.5");
+        assert_eq!(binary_as_text(&[1], &Type::BOOL).unwrap(), "true");
+        assert_eq!(binary_as_text("あ".as_bytes(), &Type::TEXT).unwrap(), "あ");
+        assert!(binary_as_text(&[0, 1], &Type::INT4).is_err());
+        assert!(binary_as_text(&[0; 8], &Type::TIMESTAMP).is_err());
+        assert!(binary_as_text(&[0, 1], &Type::UNKNOWN).is_err());
+    }
+
+    #[test]
+    fn inserted_values_are_never_expanded_again() {
+        let literals = vec![quote_text_literal("x', 'y"), quote_text_literal("$1")];
+        assert_eq!(fill_placeholders("INSERT INTO t VALUES ($1, $2)", &literals), "INSERT INTO t VALUES ('x'', ''y', '$1')");
+        let ten: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
+        assert_eq!(fill_placeholders("a=$10 AND b=$1 '$2' $11 $", &ten), "a=10 AND b=1 '$2' $11 $");
     }
 
     #[test]
