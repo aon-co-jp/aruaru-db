@@ -61,6 +61,14 @@ pub enum Statement {
         /// WHERE col = 'value'
         filter: Option<Filter>,
     },
+    /// `SELECT ... FROM t [WHERE ...] ORDER BY col [ASC|DESC]`(並べる列は1つ)
+    SelectOrdered {
+        table: String,
+        columns: Option<Vec<String>>,
+        filter: Option<Filter>,
+        order_by: String,
+        descending: bool,
+    },
     Delete {
         table: String,
         filter: Option<Filter>,
@@ -441,7 +449,33 @@ fn parse_on_conflict(sql: &str) -> Result<(Option<String>, ConflictAction), Stri
     Ok((conflict_column, ConflictAction::DoUpdate(assignments)))
 }
 
+/// 引用符の外にある最後の ` ORDER BY ` で分ける。
+fn split_order_by(sql: &str) -> Option<(&str, &str)> {
+    const KEY: &str = " ORDER BY ";
+    let upper = sql.to_ascii_uppercase();
+    let at = upper.rfind(KEY)?;
+    (sql[..at].matches('\'').count() % 2 == 0).then(|| (&sql[..at], &sql[at + KEY.len()..]))
+}
+
 fn parse_select(sql: &str) -> Result<Statement, String> {
+    if let Some((head, order)) = split_order_by(sql) {
+        let words: Vec<&str> = order.trim().trim_end_matches(';').split_whitespace().collect();
+        let (order_by, descending) = match words.as_slice() {
+            [col] => (*col, false),
+            [col, dir] if dir.eq_ignore_ascii_case("ASC") => (*col, false),
+            [col, dir] if dir.eq_ignore_ascii_case("DESC") => (*col, true),
+            _ => return Err(format!("unsupported ORDER BY (one column, ASC or DESC): {order}")),
+        };
+        if order_by.contains(',') {
+            return Err(format!("unsupported ORDER BY (one column, ASC or DESC): {order}"));
+        }
+        return match parse_select(head)? {
+            Statement::Select { table, columns, filter } if !table.contains(char::is_whitespace) => {
+                Ok(Statement::SelectOrdered { table, columns, filter, order_by: order_by.to_string(), descending })
+            }
+            _ => Err(format!("unsupported statement with ORDER BY: {sql}")),
+        };
+    }
     // SELECT cols FROM table [WHERE col = 'val'] [AS OF COMMIT 'commit_id']
     let upper_full = sql.to_uppercase();
     if let Some(as_of_pos) = upper_full.find(" AS OF COMMIT ") {
@@ -760,7 +794,7 @@ mod tests {
             other => panic!("{other:?}"),
         }
         // 扱えない条件を「条件なし」にしない
-        for sql in ["DELETE FROM t WHERE n IS NULL", "DELETE FROM t WHERE a = 1 AND b = 2", "SELECT a FROM t WHERE a > 1 ORDER BY a", "UPDATE t SET a = 1 WHERE a IN (1, 2)"] {
+        for sql in ["DELETE FROM t WHERE n IS NULL", "DELETE FROM t WHERE a = 1 AND b = 2", "SELECT a FROM t ORDER BY a, b", "UPDATE t SET a = 1 WHERE a IN (1, 2)"] {
             assert!(parse(sql).is_err(), "{sql}");
         }
     }

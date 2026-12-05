@@ -117,6 +117,7 @@ fn table_name_touched(stmt: &Statement) -> Option<String> {
         // 読み取り専用文・トランザクション制御文・Git-on-SQL 関数は
         // 列レプリカの再構築対象ではない。
         Statement::Select { .. }
+        | Statement::SelectOrdered { .. }
         | Statement::SelectAsOf { .. }
         | Statement::Begin
         | Statement::TxnCommit

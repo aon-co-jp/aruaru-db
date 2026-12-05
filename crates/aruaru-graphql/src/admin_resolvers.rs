@@ -484,7 +484,7 @@ impl AdminQuery {
         let kind = aruaru_query::classify_query(&sql);
 
         let table = match aruaru_query::parser::parse(&sql) {
-            Ok(aruaru_query::parser::Statement::Select { table, .. }) => Some(table),
+            Ok(aruaru_query::parser::Statement::Select { table, .. } | aruaru_query::parser::Statement::SelectOrdered { table, .. }) => Some(table),
             _ => None,
         };
         let rows = table
