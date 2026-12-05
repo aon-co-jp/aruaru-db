@@ -582,3 +582,25 @@ Apache License 2.0 — 商用利用・改変・再配布すべて自由。
 **引っ越し可能な再開メッセージ / Portable resume message**
 - 日本語: 前の続きです。`github.com/aon-co-jp/pl2pl`・`RKintone`・`COBOL_to`・`runo`・`aruaru-db` を clone し、`runo/PORTING.md` の末尾を読んでください。期限は 2026-12-06 13:00。次は aruaru-db の `NULL`、VBA の `On Error`、RKintone の利用者の権限です。本番の aruaru-db は入れ替えないでください。実測してから完了とし、秘密は書かず、新しい REST は作りません。日英で README・CLAUDE・PORTING・POLICY を更新し、commit・push・VPS 反映をしてください。返答は日本語のみです。
 - English: Continuing. Clone `aon-co-jp/pl2pl`, `RKintone`, `COBOL_to`, `runo` and `aruaru-db`, and read the end of `runo/PORTING.md`. Deadline 2026-12-06 13:00. Next: `NULL` in aruaru-db, `On Error` in VBA, per-user permissions in RKintone. Do not swap the production aruaru-db. Verify before claiming done, no secrets, no new REST, update README, CLAUDE, PORTING and POLICY in Japanese and English, commit, push and update the VPS. Reply in Japanese.
+
+## 2026-12-05 aruaru-db: NULL の区別と本番の入れ替え / NULL handling and production swap
+
+**日本語**
+- 引用符なしの `NULL` を、文字列の `'NULL'` と区別して保存・応答するようにした(`044f742`)。主キー(先頭の列)の NULL はエラー。以前に保存された文字の "NULL" はそのまま。試験が成功し、rust-axum の生成アプリで SQL 見本9本がすべて一致。
+- 利用者の指示で本番を入れ替えた(実行ファイルの SHA-256 先頭 `f16d7dd6724b3427`)。対象は `aruaru-main-db`・`aruaru-realdata-db`・`aruaru-pro-db`・`aruaru-runo-db`。事前に本番データの写しで古い版と新しい版の読み出しが一致することを確認(runo の kv_store、pro の10表、realdata の2表。main は表なし)。
+- バックアップ: VPS の `/root/adb-backup-20261205/`(旧実行ファイルと各データの tar.gz)。
+- 入れ替え後、`aruaru-pro` は DB へ再接続せず 500 になったため再起動し、`/categories`・`/services`・`/jobs`・`/career-agent-programs` が 200。`open-runo-gateway` も再起動し、`/health` 200、接続と移行が成功。本番ゲートウェイ経由の書き込みは試していない(写しでは upsert・読み出し・削除を確認)。
+- 今後、`AND`・`OR` などを含む条件はエラーになる。DB を再起動するときは、`aruaru-pro` も再起動する(自動で再接続しない。直す必要がある)。
+- 注意: `open-runo-gateway` は起動時に、パスワードを含む接続 URL をログへ書く。伏せる修正とパスワードの交換が必要(未実施)。
+
+**English**
+- An unquoted `NULL` is now stored and returned separately from the string `'NULL'` (`044f742`); NULL in the primary key (first column) is an error; previously stored "NULL" text is unchanged. Tests pass and all 9 SQL samples match in the generated rust-axum app.
+- At the user's instruction the production binaries were swapped (SHA-256 prefix `f16d7dd6724b3427`) for `aruaru-main-db`, `aruaru-realdata-db`, `aruaru-pro-db` and `aruaru-runo-db`, after checking on copies of the production data that old and new binaries read the same rows (runo kv_store, 10 pro tables, 2 realdata tables; main has none).
+- Backup: `/root/adb-backup-20261205/` on the VPS (old binaries and a tar.gz of each data directory).
+- `aruaru-pro` did not reconnect and returned 500 until restarted; then `/categories`, `/services`, `/jobs` and `/career-agent-programs` returned 200. `open-runo-gateway` was restarted too (`/health` 200, connected, migrations applied). No write through the production gateway was tried (upsert, read and delete were checked on the copy).
+- Conditions with `AND` / `OR` now return errors. Restart `aruaru-pro` whenever its database restarts (it does not reconnect; needs a fix).
+- Caution: `open-runo-gateway` logs its connection URL including the password at start. It needs masking and the password should be rotated (not done).
+
+**引っ越し可能な再開メッセージ / Portable resume message**
+- 日本語: 前の続きです。`github.com/aon-co-jp/pl2pl`・`RKintone`・`COBOL_to`・`runo`・`aruaru-db`・`RPoem` を clone し、`runo/PORTING.md` の末尾を読んでください。期限は 2026-12-06 13:00。RKintone に業務テンプレート、自動見積もりのサンプル、Excel・CSV・テンプレートの読み込みと登録を追加します。残りはゲートウェイのログの伏せ字とパスワード交換(交換は利用者の確認が必要)、aruaru.pro の再接続、VBA の `On Error`、RKintone の利用者の権限です。実測してから完了とし、秘密は書かず、新しい REST は作りません。日英で README・CLAUDE・PORTING・POLICY を更新し、commit・push・VPS 反映をしてください。返答は日本語のみです。
+- English: Continuing. Clone `aon-co-jp/pl2pl`, `RKintone`, `COBOL_to`, `runo`, `aruaru-db` and `RPoem`, and read the end of `runo/PORTING.md`. Deadline 2026-12-06 13:00. Add business templates, a sample auto-quotation app, and import/registration of Excel, CSV and templates to RKintone. Also open: mask the gateway's log and rotate the password (rotation needs the user's confirmation), reconnection in aruaru.pro, `On Error` in VBA, per-user permissions in RKintone. Verify before claiming done, no secrets, no new REST, update the four docs in Japanese and English, commit, push and update the VPS. Reply in Japanese.
