@@ -536,3 +536,19 @@ Apache License 2.0 — 商用利用・改変・再配布すべて自由。
 - Verified: 64 tests of `cargo test -p aruaru-query` pass. Running locally on WSL, matches among the nine COBOL SQL samples from pl2pl rose from 2 to 4.
 - Remaining differences (not fixed): `sql1` returns one more row than SQLite and the `<` condition in `sqltime` returns a different row (the condition seems not to be applied correctly; wrong results come back without an error). `NULL` becomes the string "NULL" (`sql3`, `sql4`). `SUM( column )` is unsupported (`sqltypes`).
 - The production aruaru-db was not swapped.
+
+## 2026-12-05 WHERE の条件を無視する不具合の修正 / Fixed WHERE conditions being ignored
+
+**日本語**
+- 不具合: `=` を含まない条件(`>`、`<`、`<>` など)は「条件なし」と扱われ、`SELECT` は全部の行を返し、**`DELETE` と `UPDATE` は全部の行を対象にしていました**。
+- 修正: `=`・`<>`・`!=`・`<`・`<=`・`>`・`>=` の `列 演算子 値` を1つ扱います。大小は両方が数値なら数値、それ以外は文字列で比べます。それ以外の条件(`AND`・`OR`・`IN`・`IS NULL`・`ORDER BY` が続くものなど)は**エラー**にします。以前はエラーにならなかった呼び出しがエラーになります。
+- 確認(WSL): `aruaru-query` 65件・`aruaru-wire` 10件・`aruaru-graphql` 24件・`aruaru-dist` 108件(直列実行。並列では Raft の1件がトークンの取り合いで失敗することがありました)成功。pl2pl の COBOL SQL 見本の一致は9本中5本。
+- 残り: `ORDER BY` 未対応(`sql1`)、`NULL` が文字列になる(`sql3`・`sql4`)、`SUM` 未対応(`sqltypes`)。
+- **本番の aruaru-db は入れ替えていません。本番で `=` 以外の条件の `DELETE`・`UPDATE` を使わないでください。**
+
+**English**
+- Bug: a condition without `=` (`>`, `<`, `<>` and so on) was treated as no condition, so `SELECT` returned every row and **`DELETE` and `UPDATE` applied to every row**.
+- Fix: one `column op value` condition with `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=` is supported; ordering compares numerically when both sides are numbers, otherwise as strings. Anything else (`AND`, `OR`, `IN`, `IS NULL`, a trailing `ORDER BY`) is now an **error**, so some calls that used to succeed will fail.
+- Verified (WSL): `aruaru-query` 65, `aruaru-wire` 10, `aruaru-graphql` 24 and `aruaru-dist` 108 tests pass (the latter serially; in parallel one Raft test could fail on a shared token). Five of nine pl2pl COBOL SQL samples match.
+- Open: no `ORDER BY` (`sql1`), `NULL` becomes a string (`sql3`, `sql4`), no `SUM` (`sqltypes`).
+- **The production aruaru-db was not swapped. Do not use `DELETE` or `UPDATE` with non-`=` conditions there.**

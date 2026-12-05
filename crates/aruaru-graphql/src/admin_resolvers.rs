@@ -721,7 +721,7 @@ impl AdminQuery {
         let data = match (&plan, &table) {
             (aruaru_dist::ReadPlan::FollowerRead { timestamp, .. }, Some(tbl)) => {
                 let filter = match (&filter_col, &filter_val) {
-                    (Some(c), Some(v)) => Some((c.clone(), v.clone())),
+                    (Some(c), Some(v)) => Some(aruaru_query::parser::Filter::eq(c.clone(), v.clone())),
                     _ => None,
                 };
                 match a.engine.select_follower_read(tbl.clone(), filter, *timestamp as i64) {
