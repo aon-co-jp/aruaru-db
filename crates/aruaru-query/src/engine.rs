@@ -695,7 +695,10 @@ impl QueryEngine {
                 table,
                 columns,
                 filter,
-            } => self.select(table, columns, filter),
+            } => self.select(table, columns, filter, None),
+            Statement::SelectOrdered { table, columns, filter, order_by, descending } => {
+                self.select(table, columns, filter, Some((order_by, descending)))
+            }
             Statement::Delete { table, filter } => self.delete(table, filter),
             Statement::Update { table, set, filter } => self.update(table, set, filter),
             Statement::DropTable { table } => self.drop_table(table),
@@ -1146,6 +1149,7 @@ impl QueryEngine {
         table: String,
         columns: Option<Vec<String>>,
         filter: Option<Filter>,
+        order: Option<(String, bool)>,
     ) -> Result<QueryResponse, String> {
         let tables = self.tables.read();
         let t = tables
@@ -1179,8 +1183,27 @@ impl QueryEngine {
             None => None,
         };
 
+        let mut found: Vec<&Vec<String>> = t.rows.values().collect();
+        if let Some((column, descending)) = &order {
+            let idx = t.columns.iter().position(|c| c == column).ok_or_else(|| format!("unknown ORDER BY column: {column}"))?;
+            let cell = |row: &Vec<String>| row.get(idx).cloned().unwrap_or_default();
+            // 全部の値が数値なら数値の順、そうでなければ文字列の順
+            let numeric = found.iter().all(|r| cell(r).trim().parse::<f64>().is_ok());
+            found.sort_by(|a, b| {
+                if numeric {
+                    let n = |r: &Vec<String>| cell(r).trim().parse::<f64>().unwrap_or(0.0);
+                    n(a).total_cmp(&n(b))
+                } else {
+                    cell(a).cmp(&cell(b))
+                }
+            });
+            if *descending {
+                found.reverse();
+            }
+        }
+
         let mut rows = Vec::new();
-        for row in t.rows.values() {
+        for row in found {
             // フィルタ適用
             if let (Some(idx), Some(f)) = (filter_idx, &filter) {
                 if !row.get(idx).is_some_and(|cell| f.matches(cell)) {
@@ -1608,6 +1631,9 @@ fn namespace_statement_for_tenant(stmt: Statement, tenant_id: &str) -> Statement
         Statement::Select { table, columns, filter } => {
             Statement::Select { table: ns(table, tenant_id), columns, filter }
         }
+        Statement::SelectOrdered { table, columns, filter, order_by, descending } => {
+            Statement::SelectOrdered { table: ns(table, tenant_id), columns, filter, order_by, descending }
+        }
         Statement::Delete { table, filter } => Statement::Delete { table: ns(table, tenant_id), filter },
         Statement::Update { table, set, filter } => Statement::Update { table: ns(table, tenant_id), set, filter },
         Statement::DropTable { table } => Statement::DropTable { table: ns(table, tenant_id) },
@@ -1638,6 +1664,22 @@ fn named_columns(columns: Vec<String>, defined: &[String], values: usize) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn order_by_sorts_numbers_as_numbers() {
+        let eng = QueryEngine::new();
+        eng.execute("CREATE TABLE t (id INT, n TEXT)").unwrap();
+        for v in ["(1, '10')", "(2, '9')", "(3, '100')"] {
+            eng.execute(&format!("INSERT INTO t VALUES {v}")).unwrap();
+        }
+        let ids = |sql: &str| match eng.execute(sql).unwrap() {
+            QueryResponse::Rows { rows, .. } => rows.iter().map(|r| match &r[0] { Value::Text(v) => v.clone(), _ => String::new() }).collect::<Vec<_>>(),
+            _ => panic!("not rows"),
+        };
+        assert_eq!(ids("SELECT id FROM t ORDER BY n"), ["2", "1", "3"]);
+        assert_eq!(ids("SELECT id FROM t WHERE n > '9' ORDER BY n DESC"), ["3", "1"]);
+        assert!(eng.execute("SELECT id FROM t ORDER BY missing").is_err());
+    }
 
     #[test]
     fn insert_without_column_list_uses_table_order() {

@@ -419,7 +419,7 @@ impl ExtendedQueryHandler for AruaruHandler {
 /// できない場合は`None`(呼び出し側は空列リストにフォールバック)。
 fn describe_columns(engine: &QueryEngine, sql: &str) -> Option<Vec<String>> {
     match parser::parse(sql).ok()? {
-        parser::Statement::Select { table, columns, .. } => match columns {
+        parser::Statement::Select { table, columns, .. } | parser::Statement::SelectOrdered { table, columns, .. } => match columns {
             Some(cols) => Some(cols),
             None => engine.table_columns(&table),
         },
