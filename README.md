@@ -604,3 +604,21 @@ Apache License 2.0 — 商用利用・改変・再配布すべて自由。
 **引っ越し可能な再開メッセージ / Portable resume message**
 - 日本語: 前の続きです。`github.com/aon-co-jp/pl2pl`・`RKintone`・`COBOL_to`・`runo`・`aruaru-db`・`RPoem` を clone し、`runo/PORTING.md` の末尾を読んでください。期限は 2026-12-06 13:00。RKintone に業務テンプレート、自動見積もりのサンプル、Excel・CSV・テンプレートの読み込みと登録を追加します。残りはゲートウェイのログの伏せ字とパスワード交換(交換は利用者の確認が必要)、aruaru.pro の再接続、VBA の `On Error`、RKintone の利用者の権限です。実測してから完了とし、秘密は書かず、新しい REST は作りません。日英で README・CLAUDE・PORTING・POLICY を更新し、commit・push・VPS 反映をしてください。返答は日本語のみです。
 - English: Continuing. Clone `aon-co-jp/pl2pl`, `RKintone`, `COBOL_to`, `runo`, `aruaru-db` and `RPoem`, and read the end of `runo/PORTING.md`. Deadline 2026-12-06 13:00. Add business templates, a sample auto-quotation app, and import/registration of Excel, CSV and templates to RKintone. Also open: mask the gateway's log and rotate the password (rotation needs the user's confirmation), reconnection in aruaru.pro, `On Error` in VBA, per-user permissions in RKintone. Verify before claiming done, no secrets, no new REST, update the four docs in Japanese and English, commit, push and update the VPS. Reply in Japanese.
+
+## 2026-12-05 aruaru-db: 引数の処理の修正 / Parameter handling fixes in aruaru-db
+
+**日本語**
+- バイナリ形式で送られた引数(整数・小数・真偽値・文字)を正しく読むようにした。以前は整数が制御文字になって黙って壊れた。日時などの未対応の型は、壊さずにエラーを返す。
+- 引数を SQL に展開する処理の安全上の不具合を修正した(1回だけ前から展開し、SQL の文字列の中は置き換えない)。
+- 確認: `aruaru-query` 68件、`aruaru-graphql` 24件、`aruaru-wire` 12件が成功。実際の psycopg で整数・小数・真偽値・文字の往復と、日時の拒否を確認。rust-axum の生成アプリの SQL 見本9本が一致。
+- 本番の aruaru-db には未反映(利用者の確認待ち)。
+
+**English**
+- Binary-format parameters (integers, floats, booleans, text) are now decoded correctly; before, integers silently turned into control characters. Unsupported types such as timestamps now return an error.
+- Fixed a safety defect in how parameters are expanded into SQL (expanded once, left to right, never inside SQL string literals).
+- Verified: 68 `aruaru-query`, 24 `aruaru-graphql` and 12 `aruaru-wire` tests pass; round trips with the real psycopg client and refusal of binary timestamps; all 9 SQL samples match in the generated rust-axum app.
+- Not yet deployed to the production aruaru-db (waiting for the user's confirmation).
+
+**引っ越し可能な再開メッセージ / Portable resume message**
+- 日本語: 前の続きです。`github.com/aon-co-jp/pl2pl`・`RKintone`・`COBOL_to`・`runo`・`aruaru-db`・`RPoem` を clone し、`runo/PORTING.md` の末尾を読んでください。期限は 2026-12-06 13:00。aruaru-db の引数の修正は本番へ未反映で、入れ替えは利用者の確認が必要です。次は RKintone の残る Excel 機能(結合、列幅、行列の挿入と削除、固定、並べ替え、フィルター、関数、グラフ)、ゲートウェイのログの伏せ字とパスワード交換(交換は確認が必要)、aruaru.pro の再接続、VBA の `On Error`、RKintone の利用者の権限です。実測してから完了とし、秘密は書かず、新しい REST は作りません。日英で README・CLAUDE・PORTING・POLICY を更新し、commit・push・VPS 反映をしてください。返答は日本語のみです。
+- English: Continuing. Clone `aon-co-jp/pl2pl`, `RKintone`, `COBOL_to`, `runo`, `aruaru-db` and `RPoem`, and read the end of `runo/PORTING.md`. Deadline 2026-12-06 13:00. The aruaru-db parameter fix is not in production; swapping needs the user's confirmation. Next: remaining Excel features in RKintone (merges, column width, insert/delete rows and columns, freeze, sort, filter, functions, charts); mask the gateway log and rotate the password (needs confirmation); reconnection in aruaru.pro; `On Error` in VBA; per-user permissions in RKintone. Verify before claiming done, no secrets, no new REST, update the four docs in Japanese and English, commit, push and update the VPS. Reply in Japanese.
