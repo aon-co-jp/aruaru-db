@@ -5,6 +5,10 @@
 
 use aruaru_core::catalog::ColumnType;
 
+/// 表の中で NULL を表す内部の値。引用符なしの `NULL` だけがこれになり、文字列の `'NULL'` とは別。
+/// NUL 文字を含む SQL は受け付けない(PostgreSQL の文字列にも入らない)ので、利用者の値とは重ならない。
+pub const NULL_CELL: &str = "\u{0}NULL";
+
 /// 型付き列定義
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColumnDef {
@@ -115,6 +119,9 @@ pub enum Statement {
 
 /// SQL 文字列をパースする
 pub fn parse(sql: &str) -> Result<Statement, String> {
+    if sql.contains('\u{0}') {
+        return Err("SQL contains a NUL character".to_string());
+    }
     let trimmed = sql.trim().trim_end_matches(';').trim();
     let upper = trimmed.to_uppercase();
 
@@ -316,6 +323,9 @@ fn split_values_quote_aware(s: &str) -> Vec<String> {
 /// 引用符で囲まれていない値(数値など)は従来どおり前後の引用符を落とすだけ。
 fn unquote_sql_literal(v: &str) -> String {
     let v = v.trim();
+    if v.eq_ignore_ascii_case("NULL") {
+        return NULL_CELL.to_string();
+    }
     if v.len() >= 2 && v.starts_with('\'') && v.ends_with('\'') {
         return v[1..v.len() - 1].replace("''", "'");
     }
@@ -434,9 +444,7 @@ fn parse_on_conflict(sql: &str) -> Result<(Option<String>, ConflictAction), Stri
             {
                 ConflictValue::Excluded(excl_col)
             } else {
-                ConflictValue::Literal(
-                    raw_val.trim_matches(|c| c == '\'' || c == '"').to_string(),
-                )
+                ConflictValue::Literal(unquote_sql_literal(raw_val))
             };
             Ok::<_, String>((col, val))
         })
@@ -549,6 +557,10 @@ impl Filter {
     /// 行の値が条件に合うか。`=` と `<>` は文字列の一致、大小は両方が数値なら数値、それ以外は文字列で比べる。
     pub fn matches(&self, cell: &str) -> bool {
         use std::cmp::Ordering;
+        // NULL はどの比較にも合わない(`= NULL` も同じ)
+        if cell == NULL_CELL || self.value == NULL_CELL {
+            return false;
+        }
         let order = || match (cell.trim().parse::<f64>(), self.value.trim().parse::<f64>()) {
             (Ok(a), Ok(b)) => a.partial_cmp(&b),
             _ => Some(cell.cmp(self.value.as_str())),
@@ -600,10 +612,7 @@ fn parse_where(cond: &str) -> Result<Filter, String> {
 fn parse_assignment(text: &str) -> Option<(String, String)> {
     let eq = text.find('=')?;
     let col = text[..eq].trim().to_string();
-    let val = text[eq + 1..]
-        .trim()
-        .trim_matches(|c| c == '\'' || c == '"')
-        .to_string();
+    let val = unquote_sql_literal(&text[eq + 1..]);
     Some((col, val))
 }
 

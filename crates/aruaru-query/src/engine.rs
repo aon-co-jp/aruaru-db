@@ -15,7 +15,7 @@ use aruaru_core::version::prolly::{NodeStore, ProllyTree};
 use aruaru_core::version::VersionController;
 
 use crate::parser::{self, ColumnDef, ConflictAction, ConflictValue, Statement};
-use crate::parser::{CompareOp, Filter};
+use crate::parser::{CompareOp, Filter, NULL_CELL};
 
 /// 値の型 (pgwire への変換用)
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -33,6 +33,16 @@ impl Value {
             Value::Null => String::new(),
         }
     }
+}
+
+/// 保存してある値を、応答の値にする。
+fn cell_value(cell: String) -> Value {
+    if cell == NULL_CELL { Value::Null } else { Value::Text(cell) }
+}
+
+/// 外へ書き出す JSON の値にする。
+fn cell_json(cell: &str) -> serde_json::Value {
+    if cell == NULL_CELL { serde_json::Value::Null } else { serde_json::Value::String(cell.to_string()) }
 }
 
 /// クエリの応答
@@ -507,7 +517,7 @@ impl QueryEngine {
                     .columns
                     .iter()
                     .zip(row.iter())
-                    .map(|(col, val)| (col.clone(), serde_json::Value::String(val.clone())))
+                    .map(|(col, val)| (col.clone(), cell_json(val)))
                     .collect();
                 let payload_json = serde_json::Value::Object(obj).to_string();
                 let row_key = String::from_utf8_lossy(pk).into_owned();
@@ -551,7 +561,7 @@ impl QueryEngine {
                 .columns
                 .iter()
                 .zip(row.iter())
-                .map(|(col, val)| (col.clone(), serde_json::Value::String(val.clone())))
+                .map(|(col, val)| (col.clone(), cell_json(val)))
                 .collect();
             let payload_json = serde_json::Value::Object(obj).to_string();
             let row_key = String::from_utf8_lossy(&pk).into_owned();
@@ -902,6 +912,7 @@ impl QueryEngine {
                 }
             }
             // PK = 最初の列の値のバイト列
+            reject_null_key(&row)?;
             let pk = row.first().cloned().unwrap_or_default().into_bytes();
             t.rows.insert(pk.clone(), row.clone());
             (pk, row)
@@ -960,6 +971,7 @@ impl QueryEngine {
                 }
             }
 
+            reject_null_key(&new_row)?;
             let pk = new_row.first().cloned().unwrap_or_default().into_bytes();
             let existed = t.rows.contains_key(&pk);
 
@@ -995,6 +1007,7 @@ impl QueryEngine {
                                 }
                             };
                             row[idx] = resolved;
+                            reject_null_key(&row)?;
                         }
                         t.rows.insert(pk.clone(), row.clone());
                         row
@@ -1096,6 +1109,9 @@ impl QueryEngine {
             };
             // PK 列 (= 0 列目) を更新すると BTreeMap キーが変わるため検出
             let pk_changed = set_idx == 0;
+            if pk_changed {
+                reject_null_key(std::slice::from_ref(&set.1))?;
+            }
 
             let mut changed = Vec::new();
             for (pk, row) in t.rows.iter_mut() {
@@ -1204,9 +1220,12 @@ impl QueryEngine {
             let idx = t.columns.iter().position(|c| c == column).ok_or_else(|| format!("unknown ORDER BY column: {column}"))?;
             let cell = |row: &Vec<String>| row.get(idx).cloned().unwrap_or_default();
             // 全部の値が数値なら数値の順、そうでなければ文字列の順
-            let numeric = found.iter().all(|r| cell(r).trim().parse::<f64>().is_ok());
+            let numeric = found.iter().map(|r| cell(r)).filter(|c| c != NULL_CELL).all(|c| c.trim().parse::<f64>().is_ok());
             found.sort_by(|a, b| {
-                if numeric {
+                let (x, y) = (cell(a) == NULL_CELL, cell(b) == NULL_CELL);
+                if x || y {
+                    x.cmp(&y)
+                } else if numeric {
                     let n = |r: &Vec<String>| cell(r).trim().parse::<f64>().unwrap_or(0.0);
                     n(a).total_cmp(&n(b))
                 } else {
@@ -1228,7 +1247,7 @@ impl QueryEngine {
             }
             let projected: Vec<Value> = indices
                 .iter()
-                .map(|&i| Value::Text(row.get(i).cloned().unwrap_or_default()))
+                .map(|&i| cell_value(row.get(i).cloned().unwrap_or_default()))
                 .collect();
             rows.push(projected);
         }
@@ -1333,7 +1352,7 @@ impl QueryEngine {
             rows.sort();
             let value_rows: Vec<Vec<Value>> = rows
                 .into_iter()
-                .map(|row| row.into_iter().map(Value::Text).collect())
+                .map(|row| row.into_iter().map(cell_value).collect())
                 .collect();
             let (columns, rows) = project(full_columns, value_rows)?;
             return Ok(QueryResponse::Rows { columns, rows });
@@ -1357,7 +1376,7 @@ impl QueryEngine {
             .collect();
 
         let full_columns = columns_for(row.len());
-        let value_rows = vec![row.into_iter().map(Value::Text).collect::<Vec<_>>()];
+        let value_rows = vec![row.into_iter().map(cell_value).collect::<Vec<_>>()];
         let (columns, rows) = project(full_columns, value_rows)?;
 
         Ok(QueryResponse::Rows { columns, rows })
@@ -1677,6 +1696,13 @@ fn named_columns(columns: Vec<String>, defined: &[String], values: usize) -> Res
     Ok(defined.to_vec())
 }
 
+fn reject_null_key(row: &[String]) -> Result<(), String> {
+    if row.first().is_some_and(|c| c == NULL_CELL) {
+        return Err("the first column is the primary key and cannot be NULL".to_string());
+    }
+    Ok(())
+}
+
 /// `SUM( col )` なら列名を返す。
 fn sum_argument(item: &str) -> Option<String> {
     let item = item.trim();
@@ -1694,7 +1720,7 @@ fn exact_sum<'a>(cells: impl Iterator<Item = &'a str>) -> Result<Option<String>,
     let (mut total, mut scale, mut any) = (0i128, 0u32, false);
     for cell in cells {
         let text = cell.trim();
-        if text.is_empty() || text == "NULL" {
+        if text.is_empty() {
             continue;
         }
         let (negative, digits) = match text.strip_prefix('-') {
@@ -1735,6 +1761,28 @@ fn exact_sum<'a>(cells: impl Iterator<Item = &'a str>) -> Result<Option<String>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn null_is_not_the_string_null() {
+        let eng = QueryEngine::new();
+        eng.execute("CREATE TABLE t (id INT, v TEXT)").unwrap();
+        eng.execute("INSERT INTO t VALUES (1, NULL)").unwrap();
+        eng.execute("INSERT INTO t VALUES (2, 'NULL')").unwrap();
+        eng.execute("INSERT INTO t (id, v) VALUES (3, 'a')").unwrap();
+        let rows = |sql: &str| match eng.execute(sql).unwrap() {
+            QueryResponse::Rows { rows, .. } => rows,
+            _ => panic!("not rows"),
+        };
+        assert_eq!(rows("SELECT v FROM t WHERE id = 1"), [[Value::Null]]);
+        assert_eq!(rows("SELECT v FROM t WHERE id = 2"), [[Value::Text("NULL".into())]]);
+        assert_eq!(rows("SELECT id FROM t WHERE v = NULL").len(), 0);
+        assert_eq!(rows("SELECT id FROM t WHERE v <> 'a'"), [[Value::Text("2".into())]]);
+        assert_eq!(rows("SELECT id FROM t ORDER BY v")[2], [Value::Text("1".into())]);
+        eng.execute("UPDATE t SET v = null WHERE id = 3").unwrap();
+        assert_eq!(rows("SELECT v FROM t WHERE id = 3"), [[Value::Null]]);
+        assert!(eng.execute("INSERT INTO t VALUES (NULL, 'x')").is_err());
+        assert!(eng.execute("UPDATE t SET id = NULL WHERE id = 2").is_err());
+    }
 
     #[test]
     fn sum_is_exact_and_never_guesses() {
