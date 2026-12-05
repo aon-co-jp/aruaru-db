@@ -1151,6 +1151,22 @@ impl QueryEngine {
         filter: Option<Filter>,
         order: Option<(String, bool)>,
     ) -> Result<QueryResponse, String> {
+        if let Some([only]) = columns.as_deref() {
+            if let Some(column) = sum_argument(only) {
+                let name = only.clone();
+                let QueryResponse::Rows { rows, .. } = self.select(table, Some(vec![column]), filter, None)? else {
+                    return Err("SUM: not a row result".to_string());
+                };
+                let total = exact_sum(rows.iter().filter_map(|r| match r.first() {
+                    Some(Value::Text(v)) => Some(v.as_str()),
+                    _ => None,
+                }))?;
+                return Ok(QueryResponse::Rows {
+                    columns: vec![name],
+                    rows: vec![vec![total.map_or(Value::Null, Value::Text)]],
+                });
+            }
+        }
         let tables = self.tables.read();
         let t = tables
             .get(&table)
@@ -1661,9 +1677,83 @@ fn named_columns(columns: Vec<String>, defined: &[String], values: usize) -> Res
     Ok(defined.to_vec())
 }
 
+/// `SUM( col )` なら列名を返す。
+fn sum_argument(item: &str) -> Option<String> {
+    let item = item.trim();
+    if !item.get(..3)?.eq_ignore_ascii_case("sum") {
+        return None;
+    }
+    let inner = item[3..].trim_start().strip_prefix('(')?.strip_suffix(')')?.trim();
+    (!inner.is_empty() && inner.chars().all(|c| c.is_alphanumeric() || c == '_')).then(|| inner.to_string())
+}
+
+/// 小数を誤差なく合計する。空と NULL は飛ばし、足すものが無ければ `None`。
+/// 数値でない値と、桁あふれはエラー。
+fn exact_sum<'a>(cells: impl Iterator<Item = &'a str>) -> Result<Option<String>, String> {
+    let overflow = || "SUM: the value is too large".to_string();
+    let (mut total, mut scale, mut any) = (0i128, 0u32, false);
+    for cell in cells {
+        let text = cell.trim();
+        if text.is_empty() || text == "NULL" {
+            continue;
+        }
+        let (negative, digits) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text.strip_prefix('+').unwrap_or(text)),
+        };
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        if whole.len() + fraction.len() == 0 || !whole.chars().chain(fraction.chars()).all(|c| c.is_ascii_digit()) {
+            return Err(format!("SUM: not a number: {cell:?}"));
+        }
+        let mut value: i128 = format!("{whole}{fraction}").parse().map_err(|_| overflow())?;
+        if negative {
+            value = -value;
+        }
+        let places = u32::try_from(fraction.len()).map_err(|_| overflow())?;
+        let widen = |n: i128, by: u32| 10i128.checked_pow(by).and_then(|f| n.checked_mul(f)).ok_or_else(overflow);
+        if places > scale {
+            total = widen(total, places - scale)?;
+            scale = places;
+        }
+        total = total.checked_add(widen(value, scale - places)?).ok_or_else(overflow)?;
+        any = true;
+    }
+    if !any {
+        return Ok(None);
+    }
+    let width = scale as usize + 1;
+    let mut out = format!("{:0width$}", total.unsigned_abs());
+    if scale > 0 {
+        out.insert(out.len() - scale as usize, '.');
+    }
+    if total < 0 {
+        out.insert(0, '-');
+    }
+    Ok(Some(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sum_is_exact_and_never_guesses() {
+        let eng = QueryEngine::new();
+        eng.execute("CREATE TABLE t (id INT, amt DECIMAL(10,2), name TEXT)").unwrap();
+        for v in ["(1, 0.10, 'a')", "(2, 0.2, 'b')", "(3, -1, 'c')"] {
+            eng.execute(&format!("INSERT INTO t VALUES {v}")).unwrap();
+        }
+        let sum = |sql: &str| match eng.execute(sql) {
+            Ok(QueryResponse::Rows { rows, .. }) => Ok(rows[0][0].clone()),
+            Ok(_) => Err("not rows".to_string()),
+            Err(e) => Err(e),
+        };
+        assert_eq!(sum("SELECT SUM(amt) FROM t"), Ok(Value::Text("-0.70".into())));
+        assert_eq!(sum("SELECT sum( id ) FROM t WHERE id > 1"), Ok(Value::Text("5".into())));
+        assert_eq!(sum("SELECT SUM(amt) FROM t WHERE id > 9"), Ok(Value::Null));
+        assert!(sum("SELECT SUM(name) FROM t").is_err());
+        assert!(sum("SELECT SUM(missing) FROM t").is_err());
+    }
 
     #[test]
     fn order_by_sorts_numbers_as_numbers() {

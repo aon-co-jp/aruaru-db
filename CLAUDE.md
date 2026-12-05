@@ -7333,3 +7333,21 @@ ROLLBACKし忘れれば発生しうる根本的な設計上の欠陥である**�
 - `SELECT ... [WHERE condition] ORDER BY column [ASC|DESC]` (one column) is supported: numeric order when every value is a number, otherwise string order. Several columns are an error.
 - Verified (WSL): `aruaru-query` 66, `aruaru-wire` 10 and `aruaru-graphql` 24 tests pass. Six of nine pl2pl COBOL SQL samples match.
 - Open: `NULL` becomes a string (`sql3`, `sql4`); no `SUM` (`sqltypes`). Production not swapped.
+
+## 2026-12-05 aruaru-db: 誤差の出ない SUM / Exact SUM in aruaru-db
+
+**日本語**
+- COBOL の見本で `SELECT SUM(AMT)` が失敗していた。分析用の経路(DataFusion)は大文字の列名を見つけられず、組み込みエンジンは `SUM` を知らなかった。組み込みエンジンに、小数を誤差なく足す `SUM(列)`(`WHERE` 可)を追加した。対象が無ければ NULL、数値でない値と桁あふれはエラー。
+- 確認: `aruaru-query` 67件、`aruaru-graphql` 24件、`aruaru-wire` 10件が成功。rust-axum の生成アプリで SQL 見本9本中7本が基準の出力と一致。
+- 未解決: sql3・sql4(NULL が文字列 "NULL" として保存される)。分析用の経路の大文字の列名は直していないため、`COUNT`・`AVG`・`GROUP BY` は大文字の列名で失敗しうる(未確認)。`SUM` と他の列を並べる形は未対応。
+- 本番の aruaru-db は入れ替えていない(利用者の回答は「今はしない」)。
+
+**English**
+- `SELECT SUM(AMT)` in a COBOL sample failed: the analytical path (DataFusion) could not find upper-case column names and the built-in engine had no `SUM`. Added an exact decimal `SUM(column)` (with `WHERE`) to the built-in engine. No rows gives NULL; non-numeric values and overflow are errors.
+- Verified: 67 `aruaru-query`, 24 `aruaru-graphql` and 10 `aruaru-wire` tests pass; 7 of 9 SQL samples match the reference output in the generated rust-axum app.
+- Open: sql3 and sql4 (NULL is stored as the string "NULL"). Upper-case names in the analytical path are not fixed, so `COUNT`, `AVG` and `GROUP BY` may fail with them (unverified). `SUM` mixed with other columns is not supported.
+- The production aruaru-db was not swapped (the user answered "not now").
+
+**引っ越し可能な再開メッセージ / Portable resume message**
+- 日本語: 前の続きです。`github.com/aon-co-jp/pl2pl`・`RKintone`・`COBOL_to`・`runo`・`aruaru-db` を clone し、`runo/PORTING.md` の末尾を読んでください。期限は 2026-12-06 13:00。次は aruaru-db の `NULL`、VBA の `On Error`、RKintone の利用者の権限です。本番の aruaru-db は入れ替えないでください。実測してから完了とし、秘密は書かず、新しい REST は作りません。日英で README・CLAUDE・PORTING・POLICY を更新し、commit・push・VPS 反映をしてください。返答は日本語のみです。
+- English: Continuing. Clone `aon-co-jp/pl2pl`, `RKintone`, `COBOL_to`, `runo` and `aruaru-db`, and read the end of `runo/PORTING.md`. Deadline 2026-12-06 13:00. Next: `NULL` in aruaru-db, `On Error` in VBA, per-user permissions in RKintone. Do not swap the production aruaru-db. Verify before claiming done, no secrets, no new REST, update README, CLAUDE, PORTING and POLICY in Japanese and English, commit, push and update the VPS. Reply in Japanese.
