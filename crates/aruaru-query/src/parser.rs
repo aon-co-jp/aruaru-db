@@ -213,8 +213,9 @@ fn parse_create_table(sql: &str) -> Result<Statement, String> {
         .ok_or_else(|| "CREATE TABLE: missing ')'".to_string())?;
     let cols_str = &after[paren + 1..close];
 
-    let columns = cols_str
-        .split(',')
+    // 型の中の `,`(`DECIMAL(10,2)` など)では列を区切らない。
+    let columns = split_columns(cols_str)
+        .into_iter()
         .filter_map(|c| {
             // "name TYPE ..." → 列名 + 型
             let mut it = c.trim().split_whitespace();
@@ -232,6 +233,25 @@ fn parse_create_table(sql: &str) -> Result<Statement, String> {
         .collect();
 
     Ok(Statement::CreateTable { table, columns })
+}
+
+/// 列の定義を、丸かっことの引用符の外にある `,` で区切る。
+fn split_columns(s: &str) -> Vec<&str> {
+    let (mut out, mut start, mut depth, mut in_quote) = (Vec::new(), 0, 0usize, false);
+    for (i, c) in s.char_indices() {
+        match c {
+            '\'' => in_quote = !in_quote,
+            '(' if !in_quote => depth += 1,
+            ')' if !in_quote => depth = depth.saturating_sub(1),
+            ',' if !in_quote && depth == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(&s[start..]);
+    out
 }
 
 /// `s[from..]` で、単引用符のリテラル(`''` は引用符1個)の外にある最初の `)` の位置(`s` 全体での位置)。
@@ -297,19 +317,27 @@ fn unquote_sql_literal(v: &str) -> String {
 fn parse_insert(sql: &str) -> Result<Statement, String> {
     // INSERT INTO name (c1, c2) VALUES (v1, v2) [ON CONFLICT (c) DO UPDATE SET .../DO NOTHING]
     let after = sql[11..].trim(); // "INSERT INTO".len() == 11
-    let paren = after
-        .find('(')
-        .ok_or_else(|| "INSERT: missing column list".to_string())?;
-    let table = after[..paren].trim().to_string();
-
-    let cols_close = after
-        .find(')')
-        .ok_or_else(|| "INSERT: missing ')'".to_string())?;
-    let columns: Vec<String> = after[paren + 1..cols_close]
-        .split(',')
-        .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty())
-        .collect();
+    // 列の並びは省ける(`INSERT INTO t VALUES (..)`)。省いた場合は columns を空にし、表の定義順とみなす。
+    let name_end = after
+        .find(|c: char| c.is_whitespace() || c == '(')
+        .ok_or_else(|| "INSERT: missing VALUES".to_string())?;
+    let omitted = after[name_end..].trim_start().get(..6).is_some_and(|w| w.eq_ignore_ascii_case("VALUES"));
+    let (table, columns): (String, Vec<String>) = if omitted {
+        (after[..name_end].to_string(), Vec::new())
+    } else {
+        let paren = after
+            .find('(')
+            .ok_or_else(|| "INSERT: missing column list".to_string())?;
+        let cols_close = after
+            .find(')')
+            .ok_or_else(|| "INSERT: missing ')'".to_string())?;
+        let columns = after[paren + 1..cols_close]
+            .split(',')
+            .map(|c| c.trim().to_string())
+            .filter(|c| !c.is_empty())
+            .collect();
+        (after[..paren].trim().to_string(), columns)
+    };
 
     let values_kw = after.to_uppercase().find("VALUES").ok_or_else(|| {
         "INSERT: missing VALUES".to_string()
@@ -327,7 +355,7 @@ fn parse_insert(sql: &str) -> Result<Statement, String> {
         .map(|v| unquote_sql_literal(&v))
         .collect();
 
-    if columns.len() != values.len() {
+    if !omitted && columns.len() != values.len() {
         return Err(format!(
             "INSERT: {} columns but {} values",
             columns.len(),
@@ -529,6 +557,28 @@ fn parse_drop(sql: &str) -> Result<Statement, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_table_with_precision() {
+        match parse("CREATE TABLE t (id INTEGER, amt DECIMAL(10,2), name VARCHAR(10) DEFAULT 'a,b')").unwrap() {
+            Statement::CreateTable { columns, .. } => {
+                let names: Vec<&str> = columns.iter().map(|c| c.name.as_str()).collect();
+                assert_eq!(names, ["id", "amt", "name"]);
+            }
+            _ => panic!("not a create table"),
+        }
+    }
+
+    #[test]
+    fn insert_without_column_list() {
+        match parse("INSERT INTO t VALUES (1, 'a (b)')").unwrap() {
+            Statement::Insert { table, columns, values } => {
+                assert_eq!((table.as_str(), columns.len()), ("t", 0));
+                assert_eq!(values, vec!["1".to_string(), "a (b)".to_string()]);
+            }
+            _ => panic!("not an insert"),
+        }
+    }
 
     #[test]
     fn test_create_table() {
