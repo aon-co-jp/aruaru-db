@@ -42,3 +42,15 @@
 - Verified (WSL): `aruaru-query` 65, `aruaru-wire` 10, `aruaru-graphql` 24 and `aruaru-dist` 108 tests pass (the latter serially; in parallel one Raft test could fail on a shared token). Five of nine pl2pl COBOL SQL samples match.
 - Open: no `ORDER BY` (`sql1`), `NULL` becomes a string (`sql3`, `sql4`), no `SUM` (`sqltypes`).
 - **The production aruaru-db was not swapped. Do not use `DELETE` or `UPDATE` with non-`=` conditions there.**
+
+## 2026-12-05 ORDER BY に対応 / ORDER BY support
+
+**日本語**
+- `SELECT ... [WHERE 条件] ORDER BY 列 [ASC|DESC]`(並べる列は1つ)に対応しました。全部の値が数値なら数値の順、そうでなければ文字列の順です。複数の列は未対応でエラーになります。
+- 確認(WSL): `aruaru-query` 66件・`aruaru-wire` 10件・`aruaru-graphql` 24件成功。pl2pl の COBOL SQL 見本の一致は9本中6本。
+- 残り: `NULL` が文字列になる(`sql3`・`sql4`)、`SUM` 未対応(`sqltypes`)。本番は未入れ替えです。
+
+**English**
+- `SELECT ... [WHERE condition] ORDER BY column [ASC|DESC]` (one column) is supported: numeric order when every value is a number, otherwise string order. Several columns are an error.
+- Verified (WSL): `aruaru-query` 66, `aruaru-wire` 10 and `aruaru-graphql` 24 tests pass. Six of nine pl2pl COBOL SQL samples match.
+- Open: `NULL` becomes a string (`sql3`, `sql4`); no `SUM` (`sqltypes`). Production not swapped.
