@@ -7283,3 +7283,9 @@ ROLLBACKし忘れれば発生しうる根本的な設計上の欠陥である**�
 ## 2026-11-27 .v1即削除(版なしへ統合) / `.v1` removed at once (versionless)
 **日本語**: `open_runo.admin.v1.Admin`→`open_runo.admin.Admin`、`open_cosmo.admin.v1`→`open_cosmo.admin`、`open_runo.aruaru.{admin,web,columnar}.v1`→版なし(proto・経路・呼び出し側を同時に変更、旧`.v1`は404の試験つき)。第三者規格(`grpc.health.v1`・`grpc.reflection.v1`)は据え置き。呼び出し側=open-web-server Ledger・open-easy-web・Reaxt・aruaru-db各クライアントを同時に更新。本番: RPoemゲートウェイ・open-web-server・open-easy-web・aruaru-server(本番とrealdata)・aruaru-db-webをバックアップ(`*.before-v1del-20261127`)つきで入れ替え。実測: 新=401/200、旧`.v1`=404、主要サイト200、エラーログ0。**未了**: `/opt/open-runo-aruaru-db`・`/opt/aruaru-pro-db`のaruaru-serverは旧バイナリのまま(呼び出し側確認後に入れ替え)、`.md`内の旧名の記述は履歴として残す、aruaru-dbのCargo.lock(兄弟の版ずれ)。
 **English**: `open_runo.admin.v1.Admin` became `open_runo.admin.Admin`, `open_cosmo.admin.v1` became `open_cosmo.admin`, and `open_runo.aruaru.{admin,web,columnar}.v1` lost `.v1` (proto, routes and callers changed together; old `.v1` covered by a 404 test). Third-party standards stay. Callers updated together: open-web-server Ledger, open-easy-web, Reaxt, aruaru-db clients. Production: RPoem gateway, open-web-server, open-easy-web, aruaru-server (main and realdata) and aruaru-db-web swapped with backups (`*.before-v1del-20261127`). Measured: new 401/200, old `.v1` 404, main sites 200, no error logs. **Open**: the aruaru-servers under `/opt/open-runo-aruaru-db` and `/opt/aruaru-pro-db` keep the old binary (swap after checking callers); old names in `.md` history are left as is.
+
+## 2026-12-05 Windows インストーラー / Windows installer
+
+**日本語**: アンインストールは `{app}` フォルダーごと消さず、利用者のデータと設定を残します。(実機の試験は未実施)
+
+**English**: Uninstall no longer deletes the whole app folder, so user data and settings are kept. (not tested on a machine)

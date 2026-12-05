@@ -1,3 +1,3 @@
 source: aon-co-jp/aruaru-db
-commit: 45623c21cd1978619136d1b17913857488fe1291
-updated: 2026-11-27T05:55:43Z
+commit: 0f03babfb307128563c5ec88ae02ed8776cb53ae
+updated: 2026-12-05T05:09:25Z
