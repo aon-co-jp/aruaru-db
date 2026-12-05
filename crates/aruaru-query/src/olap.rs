@@ -15,7 +15,7 @@
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, StringDictionaryBuilder,
+    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, StringArray, StringDictionaryBuilder,
 };
 use datafusion::arrow::datatypes::{DataType, Field, Int32Type, Schema};
 use datafusion::arrow::record_batch::RecordBatch;
@@ -159,7 +159,7 @@ fn build_table_batch(
     for (ci, (cname, cty)) in columns.iter().enumerate() {
         let cells: Vec<Option<String>> = rows
             .iter()
-            .map(|r| r.get(ci).cloned().filter(|s| !s.is_empty()))
+            .map(|r| r.get(ci).cloned().filter(|s| !s.is_empty() && s != crate::parser::NULL_CELL))
             .collect();
         let (data_type, array) = build_array(cty, cells);
         fields.push(Field::new(cname, data_type, true));
@@ -194,7 +194,11 @@ async fn execute_and_format(ctx: &SessionContext, sql: &str) -> Result<QueryResp
             .map_err(|e| e.to_string())?;
 
         for row in 0..batch.num_rows() {
-            let cells: Vec<Value> = formatters.iter().map(|f| Value::Text(f.value(row).to_string())).collect();
+            let cells: Vec<Value> = formatters
+                .iter()
+                .zip(batch.columns())
+                .map(|(f, c)| if c.logical_nulls().is_some_and(|n| n.is_null(row)) { Value::Null } else { Value::Text(f.value(row).to_string()) })
+                .collect();
             out_rows.push(cells);
         }
     }
