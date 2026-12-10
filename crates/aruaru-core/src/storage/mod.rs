@@ -74,7 +74,7 @@ pub enum StorageError {
     #[error("fjall error: {0}")]
     Fjall(#[from] fjall::Error),
     #[error("serde error: {0}")]
-    Serde(#[from] rust_json::RustJsonError),
+    Serde(#[from] rust_json::RJsonError),
     /// ZFS互換チェックサム検証エラー: 保存時のチェックサムと読み込み時に
     /// 再計算したチェックサムが一致しない(ビットロット等でデータが破損)。
     /// ACIDトランザクション層が保証する「正しい順序で確定した」ことと、

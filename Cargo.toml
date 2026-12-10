@@ -73,7 +73,8 @@ bincode       = { version = "2", features = ["serde"] }
 # (https://github.com/aon-co-jp/RS-JSON, 2026-07-22にRJSON→RS-JSONへ改称).
 # Path dependency since both repos live side-by-side under F:\runo, same
 # pattern as aruaru-dist's open_raid_z_core path dependency.
-rust-json     = { path = "../RS-JSON" }
+# 2026-12-11: RS-JSON はパッケージ名が rjson になったため、git 依存に変え、crate 名は rust_json のまま使う。
+rust-json     = { package = "rjson", git = "https://github.com/aon-co-jp/RS-JSON" }
 
 # ── Utilities ────────────────────────────────────────
 sha2          = "0.10"
