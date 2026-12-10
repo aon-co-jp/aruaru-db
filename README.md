@@ -642,3 +642,7 @@ Apache License 2.0 — 商用利用・改変・再配布すべて自由。
 - Measured: put (including 100 KB), get and list round trip against the real VPS (OpenSSH 9.9p1, RSA PEM key; `--ignored`, `ARUARU_TEST_SFTP_*`). `cargo test -p aruaru-backup`: 45 pass.
 - Note: in a fresh clone the workspace's `rust-json = { path = "../RS-JSON" }` does not match today's RS-JSON (renamed to `rjson`), so it does not build; it was tested with RS-JSON checked out at 291195f. That mismatch is not fixed here.
 - Research and adopt/reject notes are in RStd's PORTING.md.
+
+## 2026-12-11 RS-JSON 改名への追従 / Following the RS-JSON rename
+**日本語**: RS-JSON のパッケージ名が `rjson` になり、`../RS-JSON` の path 依存では新しい clone がビルドできなかった。`rust-json = { package = "rjson", git = "https://github.com/aon-co-jp/RS-JSON" }` に変え、コードの crate 名 `rust_json` はそのまま。誤り型は `RustJsonError` から `RJsonError` へ。rjson が serde_json 1.0.157 以上を求めるので Cargo.lock を更新。実測: `cargo test --workspace` で 298 件成功・失敗 0。
+**English**: RS-JSON's package is now `rjson`, so the `../RS-JSON` path dependency broke fresh clones. It is now `rust-json = { package = "rjson", git = "https://github.com/aon-co-jp/RS-JSON" }`, keeping the `rust_json` crate name in code; the error type moved from `RustJsonError` to `RJsonError`. Cargo.lock bumps serde_json to 1.0.157 as rjson requires. Measured: `cargo test --workspace` passes 298, fails 0.
