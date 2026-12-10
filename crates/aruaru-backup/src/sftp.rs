@@ -141,7 +141,8 @@ impl SftpClient {
             SftpAuth::PrivateKey { key_path } => {
                 let text = std::fs::read_to_string(key_path)
                     .map_err(|e| anyhow::anyhow!("SFTP: failed to read private key {}: {e}", key_path.display()))?;
-                let key = rstd_ssh::PrivateKey::from_openssh(&text)
+                let pass = key_passphrase().map_err(|e| anyhow::anyhow!("SFTP: failed to read SFTP_KEY_PASSPHRASE_FILE: {e}"))?;
+                let key = rstd_ssh::PrivateKey::from_openssh_with_passphrase(&text, pass.as_deref())
                     .map_err(|e| anyhow::anyhow!("SFTP: failed to load private key {}: {e}", key_path.display()))?;
                 session.authenticate_publickey(&self.username, &key)?
             }
@@ -255,6 +256,16 @@ impl SftpClient {
             remote_dir: self.remote_dir.clone(),
         }
     }
+}
+
+/// 秘密鍵のパスフレーズを `SFTP_KEY_PASSPHRASE`(値)か `SFTP_KEY_PASSPHRASE_FILE`(ファイルの中身、末尾の改行は除く)から読む。
+/// 両方なければ `None`(暗号化されていない鍵)。値はログや誤りの文言に出さない。
+fn key_passphrase() -> std::io::Result<Option<String>> {
+    if let Ok(path) = std::env::var("SFTP_KEY_PASSPHRASE_FILE") {
+        let s = std::fs::read_to_string(&path)?;
+        return Ok(Some(s.trim_end_matches(['\r', '\n']).to_string()));
+    }
+    Ok(std::env::var("SFTP_KEY_PASSPHRASE").ok())
 }
 
 #[cfg(test)]
