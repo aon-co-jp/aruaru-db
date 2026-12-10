@@ -376,3 +376,20 @@ pub struct BranchEntry {
 fn esc(s: &str) -> String {
     s.replace('\'', "''")
 }
+
+#[cfg(test)]
+mod url_tests {
+    use super::Config;
+
+    #[test]
+    fn from_url_reads_all_parts() {
+        let c = Config::from_url("aruaru://alice:s%40cret@db.example:6543/main").unwrap();
+        assert_eq!(
+            (c.host.as_str(), c.port, c.dbname.as_str(), c.user.as_str(), c.password.as_str()),
+            ("db.example", 6543, "main", "alice", "s%40cret")
+        );
+        let d = Config::from_url("postgres://bob@localhost/app").unwrap();
+        assert_eq!((d.port, d.password.as_str()), (5432, ""));
+        assert!(Config::from_url("not a url").is_err());
+    }
+}
