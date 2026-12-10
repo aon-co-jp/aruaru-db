@@ -622,3 +622,21 @@ Apache License 2.0 — 商用利用・改変・再配布すべて自由。
 **引っ越し可能な再開メッセージ / Portable resume message**
 - 日本語: 前の続きです。`github.com/aon-co-jp/pl2pl`・`RKintone`・`COBOL_to`・`runo`・`aruaru-db`・`RPoem` を clone し、`runo/PORTING.md` の末尾を読んでください。期限は 2026-12-06 13:00。aruaru-db の引数の修正は本番へ未反映で、入れ替えは利用者の確認が必要です。次は RKintone の残る Excel 機能(結合、列幅、行列の挿入と削除、固定、並べ替え、フィルター、関数、グラフ)、ゲートウェイのログの伏せ字とパスワード交換(交換は確認が必要)、aruaru.pro の再接続、VBA の `On Error`、RKintone の利用者の権限です。実測してから完了とし、秘密は書かず、新しい REST は作りません。日英で README・CLAUDE・PORTING・POLICY を更新し、commit・push・VPS 反映をしてください。返答は日本語のみです。
 - English: Continuing. Clone `aon-co-jp/pl2pl`, `RKintone`, `COBOL_to`, `runo`, `aruaru-db` and `RPoem`, and read the end of `runo/PORTING.md`. Deadline 2026-12-06 13:00. The aruaru-db parameter fix is not in production; swapping needs the user's confirmation. Next: remaining Excel features in RKintone (merges, column width, insert/delete rows and columns, freeze, sort, filter, functions, charts); mask the gateway log and rotate the password (needs confirmation); reconnection in aruaru.pro; `On Error` in VBA; per-user permissions in RKintone. Verify before claiming done, no secrets, no new REST, update the four docs in Japanese and English, commit, push and update the VPS. Reply in Japanese.
+
+## 2026-12-11 SFTP バックアップ先を russh から rstd-ssh へ / SFTP backup destination moved from russh to rstd-ssh
+
+**日本語**: `aruaru-backup` の SFTP バックアップ先を `russh`+`russh-sftp` から、依存なしの同期実装 [`rstd-ssh`](https://github.com/aon-co-jp/RStd) へ置き換えた。公開メソッドは従来どおり `async` で、中は `spawn_blocking`。`cargo tree -p aruaru-backup -e normal` に russh は出ない。
+- 鍵交換は mlkem768x25519-sha256(ポスト量子ハイブリッド、OpenSSH 10.0 以降の既定)を最優先、だめなら curve25519-sha256(strict KEX、Terrapin 対策)。
+- ホスト鍵: 旧版は全ての鍵を受け入れていた(既知の欠陥として記録済みだった)。今回 TOFU にした: 初回の鍵を `SFTP_KNOWN_HOSTS`(既定 `.aruaru/sftp_known_hosts`、OpenSSH 形式)に記録し、以後は違う鍵を拒否する。
+- 認証: `SFTP_PASSWORD`、または暗号化されていない秘密鍵(ssh-ed25519、RSA 2048 ビット以上)。**暗号化された鍵(`SFTP_KEY_PASSPHRASE`)は未対応になった**(rstd-ssh が未対応。`ssh-keygen -p` で外すとエラーで案内)。
+- 実測: 実 VPS(OpenSSH 9.9p1、RSA PEM 鍵)で put(100KB 含む)・get・list の往復試験(`--ignored`、`ARUARU_TEST_SFTP_*`)が成功。`cargo test -p aruaru-backup` 45件成功。
+- 注意: 新しい clone では、ワークスペースの `rust-json = { path = "../RS-JSON" }` が、名前が `rjson` に変わった現在の RS-JSON と合わずビルドできない(今回は RS-JSON を 291195f に戻して試験した)。この食い違いは今回直していない。
+- 調査と採否は RStd の PORTING.md に記録。
+
+**English**: The `aruaru-backup` SFTP destination moved from `russh` + `russh-sftp` to the dependency-free synchronous [`rstd-ssh`](https://github.com/aon-co-jp/RStd). Public methods stay `async` and use `spawn_blocking`. russh no longer appears in `cargo tree -p aruaru-backup -e normal`.
+- Key exchange prefers mlkem768x25519-sha256 (post-quantum hybrid, OpenSSH 10.0+ default), falling back to curve25519-sha256 (strict KEX against Terrapin).
+- Host keys: the old code accepted every key (a recorded known gap). Now TOFU: the first key is saved to `SFTP_KNOWN_HOSTS` (default `.aruaru/sftp_known_hosts`, OpenSSH format) and a different key later is refused.
+- Auth: `SFTP_PASSWORD`, or an unencrypted private key (ssh-ed25519, RSA 2048+). **Encrypted keys (`SFTP_KEY_PASSPHRASE`) are no longer supported** (rstd-ssh lacks them; the error says to remove the passphrase with `ssh-keygen -p`).
+- Measured: put (including 100 KB), get and list round trip against the real VPS (OpenSSH 9.9p1, RSA PEM key; `--ignored`, `ARUARU_TEST_SFTP_*`). `cargo test -p aruaru-backup`: 45 pass.
+- Note: in a fresh clone the workspace's `rust-json = { path = "../RS-JSON" }` does not match today's RS-JSON (renamed to `rjson`), so it does not build; it was tested with RS-JSON checked out at 291195f. That mismatch is not fixed here.
+- Research and adopt/reject notes are in RStd's PORTING.md.

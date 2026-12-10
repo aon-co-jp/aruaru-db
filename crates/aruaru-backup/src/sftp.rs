@@ -4,69 +4,78 @@
 //! in `s3.rs`; SFTP was explicitly scoped out of that pass and is
 //! implemented here).
 //!
-//! **Design**: [`russh`](https://docs.rs/russh) is a pure-Rust SSH client
-//! implementation (no `libssh2`/OpenSSL C dependency, unlike the `ssh2`
-//! crate) — matching this workspace's existing preference for pure-Rust
-//! crates over C-binding wrappers (e.g. `rustls` over openssl elsewhere in
-//! this workspace's dependency table). [`russh_sftp`] layers the SFTP
-//! subsystem protocol on top of a `russh` channel.
+//! **Design (2026-12-11)**: SSH/SFTP now uses the dependency-free,
+//! synchronous [`rstd_ssh`](https://github.com/aon-co-jp/RStd) instead of
+//! `russh` + `russh-sftp`. The public methods stay `async` and run the
+//! blocking work in `tokio::task::spawn_blocking`. Key exchange prefers
+//! mlkem768x25519-sha256 (post-quantum hybrid, the OpenSSH 10.0+ default)
+//! and falls back to curve25519-sha256 with strict KEX (Terrapin).
 //!
-//! Unlike `s3.rs`'s presigned-URL approach (stateless, one HTTP request
-//! per operation), SFTP is a stateful protocol over a single SSH
-//! connection. Rather than keeping a long-lived connection alive across
-//! [`SftpClient`] method calls (more moving parts: reconnect-on-drop,
-//! keepalives, concurrent-access rules), each public method here opens a
-//! fresh SSH connection, does its one operation, and disconnects — a
-//! deliberate simplicity/efficiency tradeoff appropriate for a backup
-//! destination that's touched a handful of times per backup/restore run,
-//! not a hot path.
+//! Each public method opens a fresh SSH connection, does its one
+//! operation, and disconnects (a backup destination is touched a handful
+//! of times per run, not a hot path).
 //!
-//! **Credentials**: like the S3 destination's AWS credentials, the actual
-//! secret (a password, or an encrypted private key's passphrase) is never
-//! stored in [`crate::BackupDestination::Sftp`]/[`SftpAuth`] — those get
-//! serialized to config/manifest files — and is instead read from the
-//! `SFTP_PASSWORD` / `SFTP_KEY_PASSPHRASE` environment variables at
-//! connect time. A private key *path* is not itself a secret, so (like
-//! the S3 destination's bucket/region/endpoint) it's fine to store
-//! directly on [`SftpAuth::PrivateKey`].
+//! **Credentials**: the password is read from `SFTP_PASSWORD` at connect
+//! time and never stored in config. Private keys must be unencrypted
+//! (ssh-ed25519, or RSA 2048+ in PEM / openssh-key-v1); encrypted keys
+//! (`SFTP_KEY_PASSPHRASE`) are not supported by rstd-ssh and fail with a
+//! clear error.
 //!
-//! **Verification note**: this sandbox has no live SSH/SFTP server to
-//! test against (same class of limitation as `s3.rs`'s live-S3-server
-//! note, and `poem-cosmo-tauri`'s `RedisCache`). `SftpClient::new` and the
-//! pure path-joining logic (`full_path`) are unit tested directly; the
-//! functions that actually open a network connection
-//! (`put_object`/`get_object`/`list_objects`) are not covered by an
-//! automated test here.
-//!
-//! **Known limitation (host key verification)**: [`ClientHandler`]
-//! currently accepts *any* server host key rather than checking it
-//! against a known-hosts store — there's no host-key-pinning config
-//! surfaced on [`crate::BackupDestination::Sftp`] yet. This is a real gap
-//! (accepting any host key means no protection against a
-//! man-in-the-middle on the first connection), recorded here honestly
-//! rather than silently; adding a `known_hosts_path` or pinned
-//! fingerprint field to the destination config is a reasonable follow-up.
+//! **Host keys (trust on first use)**: the old code accepted every host
+//! key. Now the first key seen for `[host]:port` is recorded in
+//! `SFTP_KNOWN_HOSTS` (default `.aruaru/sftp_known_hosts`, OpenSSH
+//! format), and a different key later refuses the connection.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
-use russh::client::{self, AuthResult};
-use russh::keys::{load_secret_key, PrivateKeyWithHashAlg};
-use russh_sftp::client::SftpSession;
+use rstd_ssh::client::{self, Handle};
+use rstd_ssh::sftp::SftpSession;
 
 use crate::SftpAuth;
 
-/// Minimal `russh` client handler. The only behavior that matters for a
-/// backup destination is host key handling -- see the module doc's "Known
-/// limitation" note for why this currently accepts every server key.
-struct ClientHandler;
+struct TofuHostKey {
+    host: String,
+    port: u16,
+    path: PathBuf,
+}
 
-impl client::Handler for ClientHandler {
-    type Error = anyhow::Error;
+fn known_hosts_path() -> PathBuf {
+    std::env::var_os("SFTP_KNOWN_HOSTS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(".aruaru").join("sftp_known_hosts"))
+}
 
-    async fn check_server_key(
-        &mut self,
-        _server_public_key: &russh::keys::PublicKeyOrCertificate,
-    ) -> Result<bool, Self::Error> {
+impl client::Handler for TofuHostKey {
+    fn check_server_key(&mut self, key: &rstd_ssh::PublicKey) -> rstd_ssh::Result<bool> {
+        let pattern = rstd_ssh::known_hosts::host_pattern(&self.host, self.port);
+        let ours = key.to_openssh();
+        let text = std::fs::read_to_string(&self.path).unwrap_or_default();
+        let mut known = false;
+        for line in text.lines() {
+            let mut it = line.split_whitespace();
+            if it.next() != Some(pattern.as_str()) {
+                continue;
+            }
+            known = true;
+            if it.take(2).collect::<Vec<_>>().join(" ") == ours {
+                return Ok(true);
+            }
+        }
+        if known {
+            eprintln!("SFTP: host key for {pattern} changed; refusing ({})", self.path.display());
+            return Ok(false);
+        }
+        if let Some(parent) = self.path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        use std::io::Write;
+        let _ = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut f| writeln!(f, "{pattern} {ours}"));
+        eprintln!("SFTP: trusting new host key for {pattern}: {}", key.fingerprint());
         Ok(true)
     }
 }
@@ -116,136 +125,135 @@ impl SftpClient {
         }
     }
 
-    /// Open a fresh SSH connection, authenticate, and start an SFTP
-    /// subsystem session on it. See the module doc for why this is done
-    /// per-operation rather than once and reused.
-    async fn connect(&self) -> anyhow::Result<SftpSession> {
+    /// Open a fresh SSH connection and authenticate (blocking).
+    fn connect(&self) -> anyhow::Result<Handle> {
         let config = Arc::new(client::Config::default());
-        let mut session = client::connect(config, (self.host.as_str(), self.port), ClientHandler)
-            .await
+        let handler = TofuHostKey { host: self.host.clone(), port: self.port, path: known_hosts_path() };
+        let mut session = client::connect(config, (self.host.as_str(), self.port), handler)
             .map_err(|e| anyhow::anyhow!("SFTP: failed to connect to {}:{}: {e}", self.host, self.port))?;
-
-        let auth_result: AuthResult = match &self.auth {
+        let ok = match &self.auth {
             SftpAuth::Password => {
                 let password = std::env::var("SFTP_PASSWORD").map_err(|_| {
                     anyhow::anyhow!("SFTP_PASSWORD is not set; required for password-authenticated SFTP backup destination")
                 })?;
-                session.authenticate_password(self.username.clone(), password).await?
+                session.authenticate_password(&self.username, &password)?
             }
             SftpAuth::PrivateKey { key_path } => {
-                let passphrase = std::env::var("SFTP_KEY_PASSPHRASE").ok();
-                let key = load_secret_key(key_path, passphrase.as_deref())
+                let text = std::fs::read_to_string(key_path)
+                    .map_err(|e| anyhow::anyhow!("SFTP: failed to read private key {}: {e}", key_path.display()))?;
+                let key = rstd_ssh::PrivateKey::from_openssh(&text)
                     .map_err(|e| anyhow::anyhow!("SFTP: failed to load private key {}: {e}", key_path.display()))?;
-                let key = PrivateKeyWithHashAlg::new(Arc::new(key), None);
-                session.authenticate_publickey(self.username.clone(), key).await?
+                session.authenticate_publickey(&self.username, &key)?
             }
         };
-        if !auth_result.success() {
+        if !ok {
             anyhow::bail!("SFTP: authentication rejected by {} for user {}", self.host, self.username);
         }
-
-        let channel = session.channel_open_session().await?;
-        channel.request_subsystem(true, "sftp").await?;
-        let sftp = SftpSession::new(channel.into_stream())
-            .await
-            .map_err(|e| anyhow::anyhow!("SFTP: failed to start SFTP subsystem: {e}"))?;
-        Ok(sftp)
+        Ok(session)
     }
 
-    /// `mkdir -p`-equivalent: create every missing directory component of
-    /// `dir`, one path segment at a time. SFTP servers generally return a
-    /// generic "failure" status for `create_dir` on an already-existing
-    /// directory (not a distinct "already exists" status this crate
-    /// exposes), so a `create_dir` error here is treated as "probably
-    /// already exists" rather than surfaced -- a genuine permissions/path
-    /// problem still gets caught when the caller subsequently tries to
-    /// actually read/write a file under this directory.
-    async fn ensure_dir(sftp: &SftpSession, dir: &str) -> anyhow::Result<()> {
-        if dir.is_empty() {
-            return Ok(());
-        }
-        let mut built = if let Some(rest) = dir.strip_prefix('/') {
-            let _ = rest;
-            String::from("/")
-        } else {
-            String::new()
+    /// Connect, start the SFTP subsystem, run `f`, then close (blocking).
+    fn with_sftp<T>(&self, f: impl FnOnce(&mut SftpSession<'_>) -> anyhow::Result<T>) -> anyhow::Result<T> {
+        let mut session = self.connect()?;
+        let out = {
+            let mut channel = session.channel_open_session()?;
+            channel.request_subsystem(true, "sftp")?;
+            let mut sftp = SftpSession::new(channel)
+                .map_err(|e| anyhow::anyhow!("SFTP: failed to start SFTP subsystem: {e}"))?;
+            let out = f(&mut sftp);
+            let _ = sftp.close();
+            out
         };
+        let _ = session.disconnect(11, "bye", "");
+        out
+    }
+
+    /// `mkdir -p`-equivalent; `create_dir` errors are ignored (usually
+    /// "already exists"; real problems surface on the following write).
+    fn ensure_dir(sftp: &mut SftpSession<'_>, dir: &str) {
+        let mut built = if dir.starts_with('/') { String::from("/") } else { String::new() };
         for segment in dir.split('/').filter(|s| !s.is_empty()) {
             if !built.is_empty() && !built.ends_with('/') {
                 built.push('/');
             }
             built.push_str(segment);
-            let _ = sftp.create_dir(built.clone()).await;
+            let _ = sftp.create_dir(&built);
         }
-        Ok(())
+    }
+
+    async fn blocking<T: Send + 'static>(
+        self: &Arc<Self>,
+        f: impl FnOnce(&Self) -> anyhow::Result<T> + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let me = self.clone();
+        tokio::task::spawn_blocking(move || f(&me)).await?
     }
 
     /// Upload `bytes` to `key` (relative to this client's remote root),
     /// creating any missing parent directories first.
     pub async fn put_object(&self, key: &str, bytes: Vec<u8>) -> anyhow::Result<()> {
-        let sftp = self.connect().await?;
-        let full_path = self.full_path(key);
-        if let Some((dir, _)) = full_path.rsplit_once('/') {
-            Self::ensure_dir(&sftp, dir).await?;
-        }
-        let result = sftp
-            .write(full_path.clone(), &bytes)
-            .await
-            .map_err(|e| anyhow::anyhow!("SFTP PUT {key} failed: {e}"));
-        let _ = sftp.close().await;
-        result
+        let me = Arc::new(self.clone_config());
+        let key = key.to_string();
+        me.blocking(move |c| {
+            let full_path = c.full_path(&key);
+            c.with_sftp(|sftp| {
+                if let Some((dir, _)) = full_path.rsplit_once('/') {
+                    Self::ensure_dir(sftp, dir);
+                }
+                sftp.write(&full_path, &bytes).map_err(|e| anyhow::anyhow!("SFTP PUT {key} failed: {e}"))
+            })
+        })
+        .await
     }
 
-    /// Download the object at `key` (relative to this client's remote
-    /// root).
+    /// Download the object at `key` (relative to this client's remote root).
     pub async fn get_object(&self, key: &str) -> anyhow::Result<Vec<u8>> {
-        let sftp = self.connect().await?;
-        let full_path = self.full_path(key);
-        let result = sftp
-            .read(full_path)
-            .await
-            .map_err(|e| anyhow::anyhow!("SFTP GET {key} failed: {e}"));
-        let _ = sftp.close().await;
-        result
+        let me = Arc::new(self.clone_config());
+        let key = key.to_string();
+        me.blocking(move |c| {
+            let full_path = c.full_path(&key);
+            c.with_sftp(|sftp| sftp.read(&full_path).map_err(|e| anyhow::anyhow!("SFTP GET {key} failed: {e}")))
+        })
+        .await
     }
 
     /// List every object key under this client's remote root, one level
-    /// of subdirectory deep (`<backup_id>/<file>`) -- mirrors the shape
-    /// [`crate::s3::S3Client::list_objects`] returns (flat keys, not a
-    /// recursive tree), which is all `list_backups` needs. Returns an
-    /// empty list rather than an error if the remote root doesn't exist
-    /// yet (no backups have been written there), matching the `Local`
-    /// destination's `list_backups` behavior for a missing directory.
+    /// of subdirectory deep (`<backup_id>/<file>`). Returns an empty list
+    /// if the remote root doesn't exist yet.
     pub async fn list_objects(&self) -> anyhow::Result<Vec<String>> {
-        let sftp = self.connect().await?;
-
-        let top_entries = match sftp.read_dir(self.remote_dir.clone()).await {
-            Ok(entries) => entries,
-            Err(_) => {
-                let _ = sftp.close().await;
-                return Ok(Vec::new());
-            }
-        };
-
-        let subdirs: Vec<String> = top_entries
-            .filter(|entry| entry.file_type().is_dir())
-            .map(|entry| entry.file_name())
-            .filter(|name| name != "." && name != "..")
-            .collect();
-
-        let mut keys = Vec::new();
-        for subdir in subdirs {
-            let subdir_path = self.full_path(&subdir);
-            let Ok(entries) = sftp.read_dir(subdir_path).await else { continue };
-            for entry in entries {
-                if entry.file_type().is_file() {
-                    keys.push(format!("{subdir}/{}", entry.file_name()));
+        let me = Arc::new(self.clone_config());
+        me.blocking(|c| {
+            c.with_sftp(|sftp| {
+                let Ok(top) = sftp.read_dir(&c.remote_dir) else { return Ok(Vec::new()) };
+                let subdirs: Vec<String> = top
+                    .into_iter()
+                    .filter(|e| e.metadata.is_dir() && e.file_name != "." && e.file_name != "..")
+                    .map(|e| e.file_name)
+                    .collect();
+                let mut keys = Vec::new();
+                for subdir in subdirs {
+                    let Ok(entries) = sftp.read_dir(&c.full_path(&subdir)) else { continue };
+                    for e in entries {
+                        let is_file = e.metadata.permissions.is_some_and(|p| p & 0o170000 == 0o100000);
+                        if is_file {
+                            keys.push(format!("{subdir}/{}", e.file_name));
+                        }
+                    }
                 }
-            }
-        }
+                Ok(keys)
+            })
+        })
+        .await
+    }
 
-        let _ = sftp.close().await;
-        Ok(keys)
+    fn clone_config(&self) -> Self {
+        Self {
+            host: self.host.clone(),
+            port: self.port,
+            username: self.username.clone(),
+            auth: self.auth.clone(),
+            remote_dir: self.remote_dir.clone(),
+        }
     }
 }
 
@@ -287,5 +295,22 @@ mod tests {
         let auth = SftpAuth::PrivateKey { key_path: PathBuf::from("/home/aruaru/.ssh/id_ed25519") };
         let client = SftpClient::new("h", 22, "u", "/backups", &auth);
         assert!(client.is_ok());
+    }
+
+    /// Real-server round trip (`--ignored`): ARUARU_TEST_SFTP_HOST, _USER,
+    /// _KEY (private key file), _DIR (remote scratch dir).
+    #[tokio::test]
+    #[ignore]
+    async fn put_get_list_against_a_real_server() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} not set"));
+        let auth = SftpAuth::PrivateKey { key_path: PathBuf::from(var("ARUARU_TEST_SFTP_KEY")) };
+        let c = SftpClient::new(&var("ARUARU_TEST_SFTP_HOST"), 22, &var("ARUARU_TEST_SFTP_USER"), &var("ARUARU_TEST_SFTP_DIR"), &auth).unwrap();
+        c.put_object("b1/MANIFEST.json", b"{\"a\":1}".to_vec()).await.unwrap();
+        c.put_object("b1/data.bin", vec![7u8; 100_000]).await.unwrap();
+        assert_eq!(c.get_object("b1/MANIFEST.json").await.unwrap(), b"{\"a\":1}");
+        assert_eq!(c.get_object("b1/data.bin").await.unwrap().len(), 100_000);
+        let mut keys = c.list_objects().await.unwrap();
+        keys.sort();
+        assert_eq!(keys, vec!["b1/MANIFEST.json".to_string(), "b1/data.bin".to_string()]);
     }
 }
