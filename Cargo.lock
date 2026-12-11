@@ -5598,12 +5598,12 @@ dependencies = [
 [[package]]
 name = "rstd-crypto"
 version = "0.1.0"
-source = "git+https://github.com/aon-co-jp/RStd#02c9c4c0b225445ec537ab09c31b2db1fd3a1200"
+source = "git+https://github.com/aon-co-jp/RStd#28d647c6edfd0711c0a25d88d79b2aefd78b26d1"
 
 [[package]]
 name = "rstd-ssh"
 version = "0.1.0"
-source = "git+https://github.com/aon-co-jp/RStd#02c9c4c0b225445ec537ab09c31b2db1fd3a1200"
+source = "git+https://github.com/aon-co-jp/RStd#28d647c6edfd0711c0a25d88d79b2aefd78b26d1"
 dependencies = [
  "rstd-crypto",
 ]
